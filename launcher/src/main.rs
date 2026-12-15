@@ -3,43 +3,37 @@
 //! Der Launcher sucht neben seiner eigenen Datei (bzw. in `games/`-Ordnern)
 //! nach Programmdateien, die mit `doodle-` beginnen, fragt jede mit dem
 //! Argument `--doodle-meta` kurz nach Name/Beschreibung/Version und listet
-//! sie auf. Ein Klick auf die Karte startet das Spiel als eigener Prozess.
-//!
-//! Design: Designsprache von shadcn/ui (Neutral/Zinc, hell) – flache Karten
-//! mit 1px-Border, primärer Knopf in fast schwarz, gedämpfte Badges.
+//! sie auf. Über „Spielen“ startet jedes Spiel als eigener Prozess.
 //!
 //! Neues Spiel hinzufügen:
 //! 1. Neuen Crate im Ordner `games/` anlegen (Crate-Name beginnt mit `doodle-`).
 //! 2. `doodle_meta!("Name", "Beschreibung", env!("CARGO_PKG_VERSION"));` in `main.rs`.
-//! 3. `cargo run -p doodle-launcher` – das Spiel erscheint automatisch.
+//! 3. `cargo build --workspace && cargo run -p doodle-launcher` – das Spiel erscheint automatisch.
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use doodle_meta::{GameMeta, META_ARG};
 use eframe::egui;
 use egui::{
-    pos2, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Layout, Rect,
-    RichText, ScrollArea, Sense, Stroke, TextStyle,
+    vec2, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Rect, RichText, ScrollArea,
+    Sense, Shape, Stroke, TextStyle,
 };
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
-// ---- Farben (shadcn/ui, Hellethema Zinc) ----
-const BG: Color32 = Color32::from_rgb(0xfa, 0xfa, 0xfa);
-const CARD: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
-const BORDER: Color32 = Color32::from_rgb(0xe4, 0xe4, 0xe7);
-const BORDER_HOVER: Color32 = Color32::from_rgb(0xd4, 0xd4, 0xd8);
-const FG: Color32 = Color32::from_rgb(0x09, 0x09, 0x0b);
-const MUTED: Color32 = Color32::from_rgb(0x71, 0x71, 0x7a);
-const MUTED_BG: Color32 = Color32::from_rgb(0xf4, 0xf4, 0xf5);
-const PRIMARY: Color32 = Color32::from_rgb(0x18, 0x18, 0x1b);
-const PRIMARY_HOVER: Color32 = Color32::from_rgb(0x27, 0x27, 0x2a);
-const PRIMARY_FG: Color32 = Color32::from_rgb(0xfa, 0xfa, 0xfa);
-const DESTRUCTIVE: Color32 = Color32::from_rgb(0xef, 0x44, 0x44);
-/// Radius (0.5rem)
-const RADIUS: f32 = 8.0;
+const BG: Color32 = Color32::BLACK;
+const BORDER: Color32 = Color32::from_gray(62);
+const FG: Color32 = Color32::from_rgb(248, 245, 255);
+const MUTED: Color32 = Color32::from_gray(186);
+const MUTED_BG: Color32 = Color32::from_gray(38);
+const PRIMARY: Color32 = Color32::from_rgb(166, 139, 255);
+const WARNING: Color32 = Color32::from_rgb(255, 164, 151);
+const RUNNING: Color32 = Color32::from_rgb(137, 234, 187);
+const INK: Color32 = Color32::from_gray(18);
+const BUTTON_RADIUS: u8 = 7;
 
 /// Ein gefundenes Spiel.
 struct GameEntry {
@@ -53,11 +47,13 @@ struct GameEntry {
 /// Laufendes Spiel (für Statusanzeige beim Beenden).
 struct RunningGame {
     name: String,
+    path: PathBuf,
     child: Child,
 }
 
 struct LauncherApp {
     games: Vec<GameEntry>,
+    scan: Option<Receiver<Vec<GameEntry>>>,
     running: Vec<RunningGame>,
     status: String,
 }
@@ -65,8 +61,8 @@ struct LauncherApp {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([920.0, 640.0])
-            .with_min_inner_size([580.0, 440.0]),
+            .with_inner_size([780.0, 710.0])
+            .with_min_inner_size([490.0, 390.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -74,11 +70,14 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             apply_theme(&cc.egui_ctx);
-            Ok(Box::new(LauncherApp {
-                games: scan_games(),
+            let mut app = LauncherApp {
+                games: Vec::new(),
+                scan: None,
                 running: Vec::new(),
                 status: String::new(),
-            }))
+            };
+            app.rescan(&cc.egui_ctx);
+            Ok(Box::new(app))
         }),
     )
 }
@@ -112,13 +111,17 @@ fn is_game_file(path: &Path) -> bool {
         return false;
     }
     if cfg!(windows) {
-        path.extension().and_then(|e| e.to_str()) == Some("exe")
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
     } else {
-        // Unter Unix: keine Build-Datendateien (.d, .pdb, .so …), nur Programme.
-        !matches!(
-            path.extension().and_then(|e| e.to_str()),
-            Some("d") | Some("pdb") | Some("so") | Some("json")
-        )
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            path.metadata()
+                .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        false
     }
 }
 
@@ -128,7 +131,7 @@ fn query_meta(path: &Path) -> Option<GameMeta> {
     let mut cmd = Command::new(path);
     cmd.arg(META_ARG)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .stdin(Stdio::null());
     #[cfg(windows)]
     {
@@ -136,25 +139,32 @@ fn query_meta(path: &Path) -> Option<GameMeta> {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: kein Konsolen-Flash
     }
     let mut child = cmd.spawn().ok()?;
-    let stdout = child.stdout.take()?;
-
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        if std::io::BufReader::new(stdout).read_line(&mut line).is_ok() {
-            let _ = tx.send(line);
-        }
+    let (tx, rx) = mpsc::channel();
+    let reader = child.stdout.take().map(|stdout| {
+        std::thread::Builder::new().spawn(move || {
+            const MAX_META_BYTES: u64 = 64 * 1024;
+            let mut line = String::new();
+            if std::io::BufReader::new(stdout.take(MAX_META_BYTES + 1))
+                .read_line(&mut line)
+                .is_ok()
+                && line.len() as u64 <= MAX_META_BYTES
+            {
+                let _ = tx.send(line);
+            }
+        })
     });
+    let line = match reader {
+        Some(Ok(_)) => rx.recv_timeout(Duration::from_millis(900)).ok(),
+        _ => None,
+    };
 
-    let line = rx.recv_timeout(Duration::from_millis(900)).ok()?;
-
-    // Falls das Spiel hängen geblieben ist: abschießen.
-    if child.try_wait().map(|st| st.is_none()).unwrap_or(true) {
+    // Auch nach einem Timeout den Metadatenprozess beenden und einsammeln.
+    if !matches!(child.try_wait(), Ok(Some(_))) {
         let _ = child.kill();
         let _ = child.wait();
     }
 
-    serde_json::from_str(line.trim()).ok()
+    serde_json::from_str(line?.trim()).ok()
 }
 
 /// Dateiname ohne `doodle-`-Präfix als lesbarer Name ("doodle-jumper" -> "Jumper").
@@ -178,18 +188,26 @@ fn scan_games() -> Vec<GameEntry> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if !is_game_file(&path) {
+            if !entry.file_type().is_ok_and(|kind| kind.is_file()) || !is_game_file(&path) {
                 continue;
             }
+            let Ok(path) = std::path::absolute(path) else {
+                continue;
+            };
             let key = path
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if !seen.insert(key.clone()) {
+            let stem = key;
+            let key = if cfg!(windows) {
+                stem.to_ascii_lowercase()
+            } else {
+                stem.clone()
+            };
+            if !seen.insert(key) {
                 continue;
             }
 
-            let stem = key.clone();
             let entry = match query_meta(&path) {
                 Some(meta) => GameEntry {
                     name: meta.name,
@@ -217,20 +235,46 @@ fn scan_games() -> Vec<GameEntry> {
 // ---------------------------------------------------------------- app
 
 impl LauncherApp {
-    fn rescan(&mut self) {
-        let started = Instant::now();
-        self.games = scan_games();
-        self.status = format!(
-            "{} Spiel(er) gefunden ({} ms)",
-            self.games.len(),
-            started.elapsed().as_millis()
-        );
+    fn rescan(&mut self, ctx: &egui::Context) {
+        if self.scan.is_some() {
+            return;
+        }
+
+        let ctx = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("doodle-scan".into())
+            .spawn(move || {
+                let _ = tx.send(scan_games());
+                ctx.request_repaint();
+            }) {
+            Ok(_) => self.scan = Some(rx),
+            Err(err) => self.status = format!("Spielsuche konnte nicht starten: {err}"),
+        }
+    }
+
+    fn poll_scan(&mut self) {
+        let Some(scan) = &self.scan else {
+            return;
+        };
+        match scan.try_recv() {
+            Ok(games) => {
+                self.status = format!("{} gefunden", game_count(games.len()));
+                self.games = games;
+            }
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => self.status = "Spielsuche fehlgeschlagen".into(),
+        }
+        self.scan = None;
     }
 
     fn launch(&mut self, index: usize) {
-        let Some(entry) = self.games.get(index) else {
+        let Some(entry) = self.games.get(index).filter(|entry| entry.has_meta) else {
             return;
         };
+        if self.running.iter().any(|game| game.path == entry.path) {
+            return;
+        }
         let mut cmd = Command::new(&entry.path);
         #[cfg(windows)]
         {
@@ -245,6 +289,7 @@ impl LauncherApp {
                 self.status = format!("Gestartet: {}", entry.name);
                 self.running.push(RunningGame {
                     name: entry.name.clone(),
+                    path: entry.path.clone(),
                     child,
                 });
             }
@@ -287,319 +332,424 @@ impl LauncherApp {
     }
 }
 
+fn game_count(count: usize) -> String {
+    if count == 1 {
+        "1 Spiel".into()
+    } else {
+        format!("{count} Spiele")
+    }
+}
+
 impl eframe::App for LauncherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_scan();
         self.poll_running();
+        if self.scan.is_some() || !self.running.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
 
         let f5 = ctx.input(|i| i.key_pressed(Key::F5));
         if f5 {
-            self.rescan();
+            self.rescan(ctx);
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            // ---------------- Kopfzeile ----------------
-            ui.horizontal(|ui| {
-                // Logo: primäres Quadrat mit „D"
-                let (badge, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                ui.painter().rect(badge, RADIUS, PRIMARY, Stroke::NONE, egui::StrokeKind::Inside);
-                ui.painter().text(
-                    badge.center(),
-                    Align2::CENTER_CENTER,
-                    "D",
-                    FontId::proportional(18.0),
-                    PRIMARY_FG,
-                );
-
-                ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("Doodle Box").size(22.0).strong().color(FG));
-                    ui.label(
-                        RichText::new("Kleine Rust-Spiele · ein Klick zum Starten")
-                            .size(13.0)
-                            .color(MUTED),
-                    );
-                });
-
+        egui::TopBottomPanel::bottom("launcher_status")
+            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(24, 9)))
+            .show(ctx, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Zähler-Badge (secondary)
-                    let count = format!(
-                        "{} {}",
-                        self.games.len(),
-                        if self.games.len() == 1 { "Spiel" } else { "Spiele" }
-                    );
-                    let pill_w = {
-                        let p0 = ui.painter();
-                        p0.layout_no_wrap(count.clone(), FontId::proportional(13.0), MUTED)
-                            .size()
-                            .x
-                            + 24.0
+                    if solid_button(ui, "Ordner öffnen", vec2(116.0, 34.0), MUTED_BG, FG, true) {
+                        self.open_games_folder();
+                    }
+                    ui.add_space(4.0);
+                    let status = if self.scan.is_some() {
+                        "Suche nach Spielen …"
+                    } else {
+                        &self.status
                     };
-                    let (pill, _) = ui.allocate_exact_size(vec2(pill_w, 30.0), Sense::hover());
-                    ui.painter().rect(pill, 15.0, MUTED_BG, Stroke::NONE, egui::StrokeKind::Inside);
-                    ui.painter().text(
-                        pill.center(),
-                        Align2::CENTER_CENTER,
-                        count,
-                        FontId::proportional(13.0),
-                        FG,
-                    );
+                    ui.add(egui::Label::new(RichText::new(status).color(MUTED)).truncate());
+                });
+            });
 
-                    ui.add_space(6.0);
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Aktualisieren (F5)").color(FG).size(13.5),
-                            )
-                            .frame(false)
-                            .min_size(vec2(0.0, 30.0)),
-                        )
-                        .clicked()
-                    {
-                        self.rescan();
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(24, 19)))
+            .show(ctx, |ui| {
+                Frame::new()
+                    .corner_radius(10)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(Margin::symmetric(21, 15))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.heading(RichText::new("Doodle Box").size(37.0).strong().color(FG));
+                                ui.label(RichText::new(game_count(self.games.len())).color(MUTED));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if solid_button(ui, "Aktualisieren · F5", vec2(145.0, 38.0), MUTED_BG, FG, self.scan.is_none()) {
+                                    self.rescan(ctx);
+                                }
+                                if self.scan.is_some() {
+                                    ui.spinner();
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(9.0);
+
+                let mut launch = None;
+                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 9.0;
+                    if self.games.is_empty() && self.scan.is_none() {
+                        Frame::new().stroke(Stroke::new(1.0_f32, BORDER)).corner_radius(10).inner_margin(16).show(ui, |ui| {
+                            ui.heading("Keine Spiele gefunden");
+                            ui.label("Lege die Spiel-EXEs neben den Launcher oder in den Unterordner games.");
+                            ui.label(RichText::new("Build aus dem Quellcode: cargo build --workspace").color(MUTED));
+                        });
+                    }
+                    for (index, entry) in self.games.iter().enumerate() {
+                        let running = self.running.iter().any(|game| game.path == entry.path);
+                        if draw_game_card(ui, entry, running) {
+                            launch = Some(index);
+                        }
                     }
                 });
-            });
-
-            ui.add_space(14.0);
-
-            // ---------------- Karteileiste ----------------
-            let mut launch_index: Option<usize> = None;
-
-            if self.games.is_empty() {
-                let (rect, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 150.0), Sense::hover());
-                {
-                    let p = ui.painter();
-                    p.rect(rect, RADIUS, CARD, Stroke::NONE, egui::StrokeKind::Inside);
-                    p.rect_stroke(rect, RADIUS, Stroke::new(1.0_f32, BORDER), egui::StrokeKind::Inside);
-                    p.text(
-                        pos2(rect.center().x, rect.top() + 48.0),
-                        Align2::CENTER_CENTER,
-                        "Noch keine Spiele gefunden",
-                        FontId::proportional(20.0),
-                        FG,
-                    );
-                    p.text(
-                        pos2(rect.center().x, rect.top() + 80.0),
-                        Align2::CENTER_CENTER,
-                        "Baue die Spiele mit  cargo build  oder lege ein doodle-* Programm",
-                        FontId::proportional(14.0),
-                        MUTED,
-                    );
-                    p.text(
-                        pos2(rect.center().x, rect.top() + 102.0),
-                        Align2::CENTER_CENTER,
-                        "neben die Launcher-Datei bzw. in einen games/-Ordner.",
-                        FontId::proportional(14.0),
-                        MUTED,
-                    );
+                if let Some(index) = launch {
+                    self.launch(index);
                 }
-            } else {
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for (i, entry) in self.games.iter().enumerate() {
-                            draw_game_card(ui, entry, i, &mut launch_index);
-                            ui.add_space(10.0);
-                        }
-                    });
-            }
-
-            if let Some(i) = launch_index {
-                self.launch(i);
-            }
-
-            // ---------------- Fußzeile ----------------
-            ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&self.status).size(13.0).color(MUTED));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Ordner öffnen").color(FG).size(13.5),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
-                            self.open_games_folder();
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                let (line, _) = ui
-                    .allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().rect(
-                    line,
-                    0.0,
-                    BORDER,
-                    Stroke::NONE,
-                    egui::StrokeKind::Outside,
-                );
             });
-        });
     }
 }
 
-/// shadcn-Karte: weiß, 1px-Border, 8px-Radius, komplette Karte klickbar,
-/// Version als Badge, Pfad als Tooltip, primärer Knopf rechtsbündig.
-fn draw_game_card(ui: &mut egui::Ui, entry: &GameEntry, index: usize, launch: &mut Option<usize>) {
-    let (card, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), Sense::click());
-    let hovered = resp.hovered();
+#[derive(Clone, Copy)]
+enum Emblem {
+    Bricks,
+    Wing,
+    Jump,
+    Paddles,
+    Snake,
+    Game,
+}
 
-    let p = ui.painter();
-    // Karte
-    p.rect(card, RADIUS, if hovered { MUTED_BG } else { CARD }, Stroke::NONE, egui::StrokeKind::Inside);
-    p.rect(
-        card,
-        RADIUS,
-        Color32::TRANSPARENT,
-        Stroke::new(1.0_f32, if hovered { BORDER_HOVER } else { BORDER }),
-        egui::StrokeKind::Inside,
-    );
-
-    let resp = resp
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(format!("Datei: {}", entry.path.display()));
-
-    // Name
-    p.text(
-        pos2(card.left() + 20.0, card.top() + 17.0),
-        Align2::LEFT_TOP,
-        &entry.name,
-        FontId::proportional(18.0),
-        FG,
-    );
-
-    // Versions-Badge
-    let ver = format!("v{}", entry.version);
-    let vgal = p.layout_no_wrap(ver, FontId::proportional(11.0), MUTED);
-    let chip = Rect::from_min_size(
-        pos2(card.left() + 20.0, card.top() + 46.0),
-        vec2(vgal.size().x + 16.0, 20.0),
-    );
-    p.rect(chip, 6.0, MUTED_BG, Stroke::NONE, egui::StrokeKind::Inside);
-    p.galley(
-        pos2(chip.left() + 8.0, chip.center().y - vgal.size().y / 2.0),
-        vgal,
-        MUTED,
-    );
-
-    // Beschreibung (gekürzt), rot wenn kein Meta-Handshake
-    let max_chars = ((card.width() - 340.0) / 7.4).max(24.0) as usize;
-    let desc = clamp_chars(&entry.description, max_chars);
-    p.text(
-        pos2(chip.right() + 14.0, card.top() + 48.0),
-        Align2::LEFT_TOP,
-        desc,
-        FontId::proportional(14.0),
-        if entry.has_meta { MUTED } else { DESTRUCTIVE },
-    );
-
-    // Knopf rechtsbündig, vertikal zentriert
-    let bw = 112.0_f32;
-    let bh = 40.0_f32;
-    let btn_rect = Rect::from_min_size(
-        pos2(card.right() - 20.0 - bw, card.center().y - bh / 2.0),
-        vec2(bw, bh),
-    );
-    let resp_btn = if entry.has_meta {
-        button_primary(ui, btn_rect, "Spielen")
-    } else {
-        button_outline(ui, btn_rect, "Starten")
+fn game_style(path: &Path) -> (Emblem, Color32) {
+    let (emblem, [r, g, b]) = match path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("doodle-breakout") => (Emblem::Bricks, [255, 155, 132]),
+        Some("doodle-flappy") => (Emblem::Wing, [255, 211, 108]),
+        Some("doodle-jumper") => (Emblem::Jump, [199, 165, 255]),
+        Some("doodle-pong") => (Emblem::Paddles, [119, 213, 233]),
+        Some("doodle-snake") => (Emblem::Snake, [121, 220, 159]),
+        _ => (Emblem::Game, [174, 177, 251]),
     };
-    if resp_btn.clicked() {
-        *launch = Some(index);
-    }
-    // Ganze Karte klickbar
-    if resp.clicked() {
-        *launch = Some(index);
+    (emblem, Color32::from_rgb(r, g, b))
+}
+
+fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
+    let channel = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
+    Color32::from_rgb(
+        channel(from.r(), to.r()),
+        channel(from.g(), to.g()),
+        channel(from.b(), to.b()),
+    )
+}
+
+fn draw_emblem(ui: &mut egui::Ui, emblem: Emblem, accent: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 9.0, accent);
+    let p = |x, y| rect.center() + vec2(x, y);
+    let ink = Stroke::new(2.4_f32, INK);
+    let block =
+        |x, y, w, h| painter.rect_filled(Rect::from_min_size(p(x, y), vec2(w, h)), 2.0, INK);
+    match emblem {
+        Emblem::Bricks => {
+            block(-13.0, -10.0, 12.0, 6.0);
+            block(1.0, -10.0, 12.0, 6.0);
+            block(-7.0, -2.0, 14.0, 6.0);
+            painter.circle_filled(p(8.0, 11.0), 3.0, INK);
+        }
+        Emblem::Wing => {
+            painter.circle_filled(p(0.0, 0.0), 10.0, INK);
+            painter.circle_filled(p(3.0, -3.0), 2.2, accent);
+            painter.add(Shape::convex_polygon(
+                vec![p(8.0, -2.0), p(16.0, 2.0), p(8.0, 5.0)],
+                INK,
+                Stroke::NONE,
+            ));
+        }
+        Emblem::Jump => {
+            painter.add(Shape::line(
+                vec![p(-9.0, -2.0), p(0.0, -11.0), p(9.0, -2.0)],
+                ink,
+            ));
+            painter.line_segment([p(0.0, -10.0), p(0.0, 5.0)], ink);
+            block(-11.0, 9.0, 22.0, 3.0);
+        }
+        Emblem::Paddles => {
+            block(-13.0, -11.0, 4.0, 16.0);
+            block(9.0, -5.0, 4.0, 16.0);
+            painter.circle_filled(p(0.0, 0.0), 3.7, INK);
+        }
+        Emblem::Snake => {
+            painter.add(Shape::line(
+                vec![
+                    p(-12.0, 8.0),
+                    p(-3.0, 8.0),
+                    p(-3.0, -7.0),
+                    p(10.0, -7.0),
+                    p(10.0, 3.0),
+                ],
+                Stroke::new(5.0_f32, INK),
+            ));
+            painter.circle_filled(p(10.0, 4.0), 4.2, INK);
+            painter.circle_filled(p(10.0, 4.0), 1.1, accent);
+        }
+        Emblem::Game => {
+            painter.add(Shape::convex_polygon(
+                vec![p(-5.0, -10.0), p(11.0, 0.0), p(-5.0, 10.0)],
+                INK,
+                Stroke::NONE,
+            ));
+        }
     }
 }
 
-/// Primärknopf (shadcn default): dunkle Fläche, heller Text, Hover heller.
-fn button_primary(ui: &mut egui::Ui, rect: Rect, label: &str) -> egui::Response {
-    let resp = ui.put(
-        rect,
-        egui::Button::new(RichText::new(label).color(PRIMARY_FG).size(15.0))
-            .fill(PRIMARY)
-            .min_size(rect.size()),
-    );
-    let p = ui.painter();
-    if resp.hovered() {
-        p.rect(rect, RADIUS, PRIMARY_HOVER, Stroke::NONE, egui::StrokeKind::Inside);
-    }
-    if resp.is_pointer_button_down_on() {
-        p.rect(rect, RADIUS, Color32::from_black_alpha(50), Stroke::NONE, egui::StrokeKind::Inside);
-    }
-    resp
+fn draw_game_card(ui: &mut egui::Ui, entry: &GameEntry, running: bool) -> bool {
+    ui.push_id(&entry.path, |ui| {
+        let (emblem, accent) = game_style(&entry.path);
+        let row =
+            Frame::new()
+                .inner_margin(Margin::symmetric(14, 11))
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        draw_emblem(ui, emblem, accent);
+                        let right_width = 115.0;
+                        let info_width =
+                            (ui.available_width() - right_width - ui.spacing().item_spacing.x)
+                                .max(0.0);
+                        ui.allocate_ui_with_layout(
+                            vec2(info_width, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(info_width);
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&entry.name).size(20.0).strong().color(FG),
+                                    )
+                                    .wrap(),
+                                )
+                                .on_hover_text(format!("Datei: {}", entry.path.display()));
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&entry.description)
+                                            .color(if entry.has_meta { MUTED } else { WARNING }),
+                                    )
+                                    .wrap(),
+                                );
+                                if entry.has_meta {
+                                    ui.label(
+                                        RichText::new(format!("v{}", entry.version))
+                                            .size(11.0)
+                                            .color(MUTED),
+                                    );
+                                }
+                            },
+                        );
+                        ui.vertical(|ui| {
+                            ui.add_space(7.0);
+                            if !entry.has_meta || running {
+                                let (label, color) = if running {
+                                    ("Läuft", RUNNING)
+                                } else {
+                                    ("Nicht verfügbar", MUTED)
+                                };
+                                ui.add_sized(
+                                    vec2(right_width, 39.0),
+                                    egui::Label::new(RichText::new(label).color(color).strong()),
+                                );
+                                return false;
+                            }
+
+                            solid_button(ui, "Spielen", vec2(right_width, 39.0), accent, INK, true)
+                        })
+                        .inner
+                    })
+                    .inner
+                });
+
+        let hovering = ui.rect_contains_pointer(row.response.rect);
+        let blend = ui
+            .ctx()
+            .animate_bool_with_time(ui.id().with("row"), hovering, 0.20);
+        ui.painter().rect_stroke(
+            row.response.rect,
+            10.0,
+            Stroke::new(1.0_f32, mix(BORDER, accent, blend * 0.32)),
+            egui::StrokeKind::Inside,
+        );
+        row.inner
+    })
+    .inner
 }
 
-/// Outline-Knopf (shadcn outline): weiße Fläche, Border, Hover gedämpft.
-fn button_outline(ui: &mut egui::Ui, rect: Rect, label: &str) -> egui::Response {
-    let resp = ui.put(
-        rect,
-        egui::Button::new(RichText::new(label).color(FG).size(14.0))
-            .fill(CARD)
-            .min_size(rect.size()),
-    );
-    let p = ui.painter();
-    p.rect(rect, RADIUS, Color32::TRANSPARENT, Stroke::new(1.0_f32, BORDER), egui::StrokeKind::Inside);
-    if resp.hovered() {
-        p.rect(rect, RADIUS, MUTED_BG, Stroke::NONE, egui::StrokeKind::Inside);
-        p.rect(rect, RADIUS, Color32::TRANSPARENT, Stroke::new(1.0_f32, BORDER), egui::StrokeKind::Inside);
-    }
-    resp
-}
-
-fn clamp_chars(s: &str, max: usize) -> String {
-    let n = s.chars().count();
-    if n <= max {
-        s.to_string()
+fn solid_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    size: egui::Vec2,
+    fill: Color32,
+    text: Color32,
+    enabled: bool,
+) -> bool {
+    let backdrop = ui.painter().add(Shape::Noop);
+    let response = ui
+        .add_enabled_ui(enabled, |ui| {
+            ui.add_sized(
+                size,
+                egui::Button::new(RichText::new(label).color(text).strong()).frame(false),
+            )
+        })
+        .inner;
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered() && enabled, 0.17);
+    let silhouette = response.rect.expand(2.0 * hover);
+    let fill = if enabled {
+        mix(fill, FG, 0.13 * hover)
     } else {
-        let c: String = s.chars().take(max.saturating_sub(1)).collect();
-        format!("{c}…")
+        mix(fill, BG, 0.40)
+    };
+    ui.painter().set(
+        backdrop,
+        Shape::rect_filled(silhouette, BUTTON_RADIUS, fill),
+    );
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect.expand(4.0),
+            BUTTON_RADIUS + 3,
+            Stroke::new(1.5_f32, FG),
+            egui::StrokeKind::Outside,
+        );
     }
+    response.clicked()
 }
 
-/// shadcn-Hellthema: Zink-Palette, 8px-Radius, dezente Widgets.
 fn apply_theme(ctx: &egui::Context) {
-    let mut s = (*ctx.style()).clone();
-    s.visuals.dark_mode = false;
-    s.visuals.panel_fill = BG;
-    s.visuals.window_fill = CARD;
-    s.visuals.extreme_bg_color = MUTED_BG;
-    s.visuals.override_text_color = Some(FG);
-    s.visuals.window_corner_radius = CornerRadius::same(10);
-    s.visuals.menu_corner_radius = CornerRadius::same(10);
-    s.visuals.interact_cursor = Some(CursorIcon::PointingHand);
-    s.visuals.selection.bg_fill = PRIMARY;
-    s.visuals.selection.stroke = Stroke::new(1.0_f32, PRIMARY_FG);
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.style_mut(|style| {
+        style.visuals.panel_fill = BG;
+        style.visuals.override_text_color = Some(FG);
+        style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+        style.visuals.selection.bg_fill = PRIMARY;
+        style.visuals.selection.stroke = Stroke::new(1.0_f32, INK);
+        let widgets = &mut style.visuals.widgets;
+        widgets.inactive.weak_bg_fill = MUTED_BG;
+        widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        widgets.hovered.weak_bg_fill = mix(MUTED_BG, PRIMARY, 0.18);
+        widgets.hovered.bg_stroke = Stroke::new(1.0_f32, PRIMARY);
+        widgets.active.weak_bg_fill = mix(MUTED_BG, PRIMARY, 0.24);
+        widgets.active.bg_stroke = Stroke::new(1.5_f32, PRIMARY);
+        for widget in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            widget.corner_radius = CornerRadius::same(BUTTON_RADIUS);
+        }
+        style.text_styles.entry(TextStyle::Body).or_default().size = 15.0;
+        style.spacing.item_spacing = vec2(12.0, 9.0);
+        style.spacing.button_padding = vec2(12.0, 7.0);
+    });
+}
 
-    for st in [
-        &mut s.visuals.widgets.noninteractive,
-        &mut s.visuals.widgets.inactive,
-        &mut s.visuals.widgets.hovered,
-        &mut s.visuals.widgets.active,
-        &mut s.visuals.widgets.open,
-    ] {
-        st.bg_fill = CARD;
-        st.weak_bg_fill = CARD;
-        st.bg_stroke = Stroke::new(1.0_f32, BORDER);
-        st.fg_stroke = Stroke::new(1.0_f32, FG);
-        st.corner_radius = CornerRadius::same(RADIUS as u8);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_card_can_launch_with_tab_and_enter() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let entry = GameEntry {
+            name: "Doodle Breakout".into(),
+            description: "Testspiel".into(),
+            version: "0.4.0".into(),
+            path: PathBuf::from("doodle-breakout.exe"),
+            has_meta: true,
+        };
+        let render = |events: Vec<egui::Event>| {
+            let mut clicked = false;
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        clicked = draw_game_card(ui, &entry, false);
+                    });
+                },
+            );
+            clicked
+        };
+        let press = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        render(vec![]);
+        render(vec![press(Key::Tab)]);
+        assert!(render(vec![press(Key::Enter)]));
     }
-    s.visuals.widgets.hovered.bg_fill = MUTED_BG;
-    s.visuals.widgets.active.bg_fill = MUTED_BG;
-    s.visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, FG);
 
-    s.text_styles.entry(TextStyle::Heading).or_default().size = 22.0;
-    s.text_styles.entry(TextStyle::Body).or_default().size = 15.0;
-    s.text_styles.entry(TextStyle::Button).or_default().size = 15.0;
-    s.text_styles.entry(TextStyle::Small).or_default().size = 12.0;
+    #[test]
+    fn solid_button_grows_on_hover_and_returns_to_its_rest_size() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let fill = Color32::from_rgb(255, 155, 132);
+        let render = |time, events| {
+            let frame = ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        solid_button(ui, "Spielen", vec2(115.0, 39.0), fill, INK, true);
+                    });
+                },
+            );
+            frame
+                .shapes
+                .into_iter()
+                .find_map(|clipped| match clipped.shape {
+                    Shape::Rect(shape)
+                        if shape.corner_radius == CornerRadius::same(BUTTON_RADIUS) =>
+                    {
+                        Some(shape)
+                    }
+                    _ => None,
+                })
+                .expect("Einfarbige Schaltfläche")
+        };
 
-    s.spacing.item_spacing = vec2(10.0, 10.0);
-    s.spacing.button_padding = vec2(12.0, 8.0);
-    ctx.set_style(s);
+        let rest = render(0.0, vec![]);
+        assert_eq!(rest.fill, fill);
+        render(0.05, vec![egui::Event::PointerMoved(rest.rect.center())]);
+        let growing = render(0.12, vec![]);
+        let hovered = render(0.30, vec![]);
+        assert!(rest.rect.width() < growing.rect.width());
+        assert!(growing.rect.width() < hovered.rect.width());
+        render(0.35, vec![egui::Event::PointerGone]);
+        let idle_again = render(0.60, vec![]);
+        assert_eq!(idle_again.rect, rest.rect);
+        assert_eq!(idle_again.fill, fill);
+    }
 }

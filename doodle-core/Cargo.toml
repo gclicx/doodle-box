@@ -7,3 +7,4 @@ description = "shadcn/ui-Designsprache + Bildschirme und Bestwerte für Doodle-S
 [dependencies]
 macroquad = { workspace = true }
 doodle-meta = { workspace = true }
+epaint_default_fonts = "0.31"

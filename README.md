@@ -11,12 +11,20 @@ ohne Änderung am Launcher.
 |---|---|---|
 | **Doodle Snake** | Klassische Schlange: fressen, wachsen, sich nicht selbst beißen | Pfeiltasten / WASD, ESC |
 | **Doodle Jumper** | Springe auf Plattformen immer höher | Pfeiltasten / A+D, ESC |
-| **Doodle Flappy** | Flattere zwischen den Röhren durch | Leertaste / Klick, ESC |
-| **Doodle Pong** | Pong gegen den CPU-Spieler, bis 7 Punkte | Pfeiltasten H/R / W+S, ESC |
-| **Doodle Breakout** | Zerlege die Mauer mit Ball und Schläger | Pfeiltasten / A+D, ESC |
+| **Doodle Flappy** | Flattere zwischen den Röhren durch | Pfeil hoch / Leertaste / Klick, ESC |
+| **Doodle Pong** | Pong gegen den CPU-Spieler, bis 7 Punkte | Pfeiltasten hoch/runter / W+S, ESC |
+| **Doodle Breakout** | Zerlege die Mauer mit Ball und Schläger | Pfeiltasten / A+D, Leertaste / Klick für den Aufschlag, ESC |
 
 Der Launcher zeigt Name, Beschreibung, Version und Programmdateipfad jedes
-Spiels an. Bestwerte werden pro Spiel im Benutzerprofil gespeichert.
+Spiels an. Laufende Spiele erscheinen mit dem Status „Läuft“. Bestwerte
+abgeschlossener Runden werden pro Spiel im Benutzerprofil gespeichert.
+Launcher und Spiele verwenden einen schwarzen Hintergrund. Jedes Spiel hat
+eine eigene Akzentfarbe für seine Symbole und Schaltflächen.
+
+In **Jumper** bilden die grünen Plattformen eine durchgehende Route.
+Blaue Plattformen bewegen sich, orange zerbrechen nach einem Sprung.
+In **Flappy** und **Breakout** beginnt die Bewegung erst beim ersten
+Flattern bzw. Aufschlag.
 
 ## Download & spielen (ohne Rust)
 
@@ -31,13 +39,14 @@ und ein Release hochgeladen wurde.
 ## Bauen & Starten
 
 ```sh
+cargo build --workspace
 cargo run -p doodle-launcher
 ```
 
 (Der erste Build dauert einige Minuten.) Für einen schlanken Release-Build:
 
 ```sh
-cargo build --release
+cargo build --workspace --release
 cargo run -p doodle-launcher --release
 ```
 
@@ -92,8 +101,8 @@ und in der Liste.
 4. Ein `#[macroquad::main]`-Fenster schreiben. Titelbildschirm, Game-Over,
    Farbpalette und Bestwert-Speicherung liefert `doodle-core` fertig mit
    (siehe `games/doodle-snake` als Vorlage).
-5. `cargo run -p doodle-launcher` – das Spiel erscheint automatisch in der
-   Liste.
+5. `cargo build --workspace` und dann `cargo run -p doodle-launcher` ausführen.
+   Das Spiel erscheint automatisch in der Liste.
 
 ## Wie der Launcher Spiele findet
 
@@ -105,10 +114,11 @@ und in der Liste.
   (der Launcher selbst wird ausgenommen).
 - Jede Datei wird einmal mit dem Argument `--doodle-meta` gestartet und
   antwortet mit einer JSON-Zeile: `{"name":…,"description":…,"version":…}`.
-  Der Makro `doodle_meta!` aus `doodle-meta` erledigt das **vor** der
+  Das Makro `doodle_meta!` aus `doodle-meta` erledigt das **vor** der
   Fenstereröffnung, damit kein Fenster aufblinkt.
-  Findet sich ein Spiel ohne diesen Handshake, erscheint es trotzdem in der
-  Liste – mit grauem „Starten“-Button und Hinweistext.
+  Die Suche läuft im Hintergrund. Nach 900 ms ohne Antwort beendet der
+  Launcher die Abfrage. Spiele ohne gültige Antwort erscheinen mit Hinweis
+  und deaktiviertem „Spielen“-Button in der Liste.
 
 ## Workspace-Struktur
 

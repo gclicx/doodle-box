@@ -11,21 +11,22 @@ doodle_meta!(
     env!("CARGO_PKG_VERSION")
 );
 
-use doodle_core::highscore;
-use doodle_core::palette::{self, BLUE, MUTED, FG, GREEN, ORANGE};
+use doodle_core::palette::{self, BLUE, FG, GREEN, MUTED, ORANGE};
 use doodle_core::{alpha, doodle_meta, game_over_screen, seed_rng, text_centered, title_screen};
+use doodle_core::{highscore, GameTheme};
 use macroquad::prelude::*;
 
+const THEME: GameTheme = GameTheme::JUMPER;
 const HIGHSCORE_ID: &str = "doodle-jumper";
 const PLAYER_R: f32 = 14.0;
 const GRAVITY: f32 = 1500.0;
 const JUMP_V: f32 = -690.0;
 const MOVE_SPEED: f32 = 360.0;
-// Erreichbarkeitsgarantien: Sprunghöhe = JUMP_V^2/(2*GRAVITY) ~ 159 px,
-// max. horizontale Flugweite ~ 331 px.
-const MAX_GAP: f32 = 96.0;
-const MAX_GAP_AFTER_BREAKABLE: f32 = 84.0;
-const MAX_X_DIST: f32 = 190.0;
+const PHYSICS_STEP: f32 = 1.0 / 120.0;
+const STEERING: f32 = 14.0;
+const EDGE: f32 = 12.0;
+const MAX_ROUTE_GAP: f32 = 106.0;
+const MAX_ROUTE_SHIFT: f32 = 124.0;
 
 fn conf() -> Conf {
     Conf {
@@ -57,11 +58,15 @@ struct Platform {
     y: f32,
     w: f32,
     kind: Kind,
-    vx: f32,
+    sway: f32,
     used: bool,
 }
 
 impl Platform {
+    fn center(&self, time: f32) -> f32 {
+        self.x + self.sway * (2.1 * time + self.y).sin()
+    }
+
     fn color(&self) -> Color {
         match self.kind {
             Kind::Normal => GREEN,
@@ -71,40 +76,133 @@ impl Platform {
     }
 }
 
+fn route_step(previous: Vec2, level: u32, width: f32) -> Platform {
+    let difficulty = (level as f32 / 28.0).min(1.0);
+    let half_width = 56.0 - 17.0 * difficulty;
+    let gap = rand::gen_range(68.0, 80.0 + (MAX_ROUTE_GAP - 80.0) * difficulty);
+    let shift = 64.0 + (MAX_ROUTE_SHIFT - 64.0) * difficulty;
+    let margin = half_width + EDGE;
+    let x = rand::gen_range(
+        (previous.x - shift).max(margin),
+        (previous.x + shift).min(width - margin),
+    );
+    Platform {
+        x,
+        y: previous.y - gap,
+        w: 2.0 * half_width,
+        kind: Kind::Normal,
+        sway: 0.0,
+        used: false,
+    }
+}
+
+fn add_platforms(
+    platforms: &mut Vec<Platform>,
+    route: &mut Vec2,
+    level: &mut u32,
+    limit: f32,
+    width: f32,
+) {
+    while route.y > limit {
+        let next = route_step(*route, *level, width);
+        // Bewegliche und brüchige Plattformen sind Abkürzungen oder Rettungspunkte.
+        // Die Route aus grünen Plattformen bleibt durchgehend begehbar.
+        if *level >= 4 && rand::gen_range(0, 3) != 0 {
+            let kind = if rand::gen_range(0, 2) == 0 {
+                Kind::Moving
+            } else {
+                Kind::Breakable
+            };
+            let sway = if kind == Kind::Moving { 30.0 } else { 0.0 };
+            let w = 70.0;
+            let margin = EDGE + w * 0.5 + sway;
+            let side = if next.x < width * 0.5 { 1.0 } else { -1.0 };
+            let x = ((route.x + next.x) * 0.5 + 96.0 * side).clamp(margin, width - margin);
+            platforms.push(Platform {
+                x,
+                y: (route.y + next.y) * 0.5,
+                w,
+                kind,
+                sway,
+                used: false,
+            });
+        }
+        *route = vec2(next.x, next.y);
+        *level += 1;
+        platforms.push(next);
+    }
+}
+
+fn steer(vx: f32, direction: f32) -> f32 {
+    vx + (direction * MOVE_SPEED - vx) * STEERING * PHYSICS_STEP
+}
+
+fn step_player(p: &mut Player, platforms: &mut [Platform], input: f32, time: f32, width: f32) {
+    p.vx = steer(p.vx, input);
+    let prev_bottom = p.y + PLAYER_R;
+    p.vy += GRAVITY * PHYSICS_STEP;
+    p.y += p.vy * PHYSICS_STEP;
+    let dx = p.vx * PHYSICS_STEP;
+    let wrap = |x: f32| (x + PLAYER_R).rem_euclid(width + 2.0 * PLAYER_R) - PLAYER_R;
+    let prev_x = p.x;
+    p.x = wrap(prev_x + dx);
+
+    let bottom = p.y + PLAYER_R;
+    if p.vy <= 0.0 {
+        return;
+    }
+    for platform in platforms.iter_mut().rev() {
+        if platform.used || platform.y < prev_bottom || platform.y > bottom {
+            continue;
+        }
+        let fraction = (platform.y - prev_bottom) / (p.vy * PHYSICS_STEP);
+        let x_at_landing = wrap(prev_x + dx * fraction);
+        if (x_at_landing - platform.center(time)).abs() <= platform.w * 0.5 + PLAYER_R * 0.7 {
+            p.y = platform.y - PLAYER_R;
+            p.vy = JUMP_V;
+            platform.used = platform.kind == Kind::Breakable;
+            break;
+        }
+    }
+}
+
 #[macroquad::main(conf)]
 async fn main() {
     seed_rng();
 
     if !title_screen(
-            "Doodle Jumper",
-            "Immer höher springen",
-            &[
-                "Pfeiltasten oder A/D zum Bewegen",
-                "Die Figur springt automatisch auf jeder Plattform",
-                "Orange Plattformen zerbrechen nach dem ersten Sprung",
-            ],
-        )
-        .await
+        "Doodle Jumper",
+        "Immer höher springen",
+        &[
+            "Pfeiltasten oder A/D zum Bewegen",
+            "Die grünen Plattformen zeigen den Weg",
+            "Blau bewegt sich, Orange hält einen Sprung",
+        ],
+        THEME,
+    )
+    .await
     {
         return;
     }
 
     // Nach "Leertaste = Nochmal" direkt eine neue Runde (ohne Titelscreen).
     loop {
-        let score = run_game().await;
+        let Some(score) = run_game().await else {
+            return;
+        };
 
         let best = highscore::load(HIGHSCORE_ID);
         if score > best {
             highscore::save(HIGHSCORE_ID, score);
         }
 
-        if !game_over_screen(score, best.max(score)).await {
+        if !game_over_screen(score, best, THEME).await {
             return;
         }
     }
 }
 
-async fn run_game() -> u32 {
+async fn run_game() -> Option<u32> {
     let w = screen_width();
     let h = screen_height();
 
@@ -113,17 +211,20 @@ async fn run_game() -> u32 {
         y: h * 0.80,
         w: 230.0,
         kind: Kind::Normal,
-        vx: 0.0,
+        sway: 0.0,
         used: false,
     }];
     let base_y = plats[0].y;
-    let mut next_y = base_y - 70.0;
+    let mut route = vec2(plats[0].x, base_y);
+    let mut level = 0;
+    let mut elapsed = 0.0;
+    let mut accumulator = 0.0;
 
     let mut p = Player {
         x: w * 0.5,
         y: base_y - PLAYER_R,
         vx: 0.0,
-        vy: 0.0,
+        vy: JUMP_V,
     };
     let start_y = p.y;
     let mut cam_y = p.y - h * 0.55; // Fensterkante oben in Weltkoordinaten
@@ -134,108 +235,19 @@ async fn run_game() -> u32 {
         let dt = get_frame_time().min(0.05);
 
         if is_key_pressed(KeyCode::Escape) {
-            return score;
+            return None;
         }
 
-        // Horizontale Steuerung (weich an Zielgeschwindigkeit)
-        let input = if is_key_down(KeyCode::Right) || is_key_down(KeyCode::D) {
-            1.0
-        } else if is_key_down(KeyCode::Left) || is_key_down(KeyCode::A) {
-            -1.0
-        } else {
-            0.0
-        };
-        p.vx += (input * MOVE_SPEED - p.vx) * (10.0 * dt).min(1.0);
+        let right = is_key_down(KeyCode::Right) || is_key_down(KeyCode::D);
+        let left = is_key_down(KeyCode::Left) || is_key_down(KeyCode::A);
+        let input = (i32::from(right) - i32::from(left)) as f32;
 
-        // Physik
-        p.vy += GRAVITY * dt;
-        let prev_bottom = p.y + PLAYER_R;
-        p.y += p.vy * dt;
-        p.x += p.vx * dt;
-
-        // Randlose Welt: horizontal umbrechen
-        if p.x < -PLAYER_R {
-            p.x = w + PLAYER_R;
-        } else if p.x > w + PLAYER_R {
-            p.x = -PLAYER_R;
-        }
-
-        // Kollision nur beim Fallen
-        if p.vy > 0.0 {
-            for pl in &mut plats {
-                if pl.used {
-                    continue;
-                }
-                let bottom = p.y + PLAYER_R;
-                let half = PLAYER_R * 0.7;
-                if prev_bottom <= pl.y && bottom >= pl.y
-                    && p.x + half > pl.x - pl.w * 0.5
-                    && p.x - half < pl.x + pl.w * 0.5
-                {
-                    if pl.kind == Kind::Breakable {
-                        pl.used = true;
-                        p.vy = JUMP_V * 0.85;
-                    } else {
-                        p.vy = JUMP_V;
-                    }
-                    break;
-                }
-            }
-        }
-
-        // Bewegliche Plattformen
-        for pl in &mut plats {
-            if pl.kind == Kind::Moving {
-                pl.x += pl.vx * dt;
-                let half = pl.w * 0.5;
-                if pl.x - half < 8.0 || pl.x + half > w - 8.0 {
-                    pl.vx = -pl.vx;
-                    pl.x = pl.x.clamp(8.0 + half, w - 8.0 - half);
-                }
-            }
-        }
-
-        // Nach oben weiter Plattformen erzeugen – mit Erreichbarkeitsgarantien:
-        // - vertikale Lücken bleiben unter der Sprunghöhe
-        // - auf eine zerbrechliche Plattform folgt immer eine sichere (normal,
-        //   kleinere Lücke), damit keine unlösbaren Sequenzen entstehen
-        // - horizontale Distanz benachbarter Plattformen ist begrenzt
-        let mut prev_x = plats.last().map(|p| p.x).unwrap_or(w * 0.5);
-        while next_y > cam_y - 60.0 {
-            let after_breakable = plats
-                .last()
-                .map(|p| p.kind == Kind::Breakable)
-                .unwrap_or(false);
-            let roll = rand::gen_range(0.0_f32, 1.0);
-            let kind = if after_breakable || roll < 0.62 {
-                Kind::Normal
-            } else if roll < 0.85 {
-                Kind::Moving
-            } else {
-                Kind::Breakable
-            };
-            let (w_p, speed) = match kind {
-                Kind::Normal => (rand::gen_range(74.0, 100.0), 0.0),
-                Kind::Moving => (
-                    80.0,
-                    rand::gen_range(55.0, 130.0)
-                        * if rand::gen_range(0.0_f32, 1.0) < 0.5 { -1.0 } else { 1.0 },
-                ),
-                Kind::Breakable => (rand::gen_range(62.0, 80.0), 0.0),
-            };
-            let gap = if after_breakable {
-                rand::gen_range(58.0, MAX_GAP_AFTER_BREAKABLE)
-            } else {
-                rand::gen_range(58.0, MAX_GAP)
-            };
-            // Horizontale Distanz zur vorherigen Plattform begrenzen;
-            // das Clamping verkürzt nur, verlängert nie.
-            let minx = w_p * 0.5 + 10.0;
-            let maxx = w - w_p * 0.5 - 10.0;
-            let x = rand::gen_range(prev_x - MAX_X_DIST, prev_x + MAX_X_DIST).clamp(minx, maxx);
-            plats.push(Platform { x, y: next_y, w: w_p, kind, vx: speed, used: false });
-            prev_x = x;
-            next_y -= gap;
+        add_platforms(&mut plats, &mut route, &mut level, cam_y - 160.0, w);
+        accumulator += dt;
+        while accumulator >= PHYSICS_STEP {
+            accumulator -= PHYSICS_STEP;
+            elapsed += PHYSICS_STEP;
+            step_player(&mut p, &mut plats, input, elapsed, w);
         }
 
         // Sichtbare Region aufräumen
@@ -249,7 +261,7 @@ async fn run_game() -> u32 {
 
         // Absturz unter das sichtbare Fenster -> Ende
         if p.y - cam_y > h + 40.0 {
-            return score;
+            return Some(score);
         }
 
         // Darstellung
@@ -258,20 +270,28 @@ async fn run_game() -> u32 {
         let grid_world_start = (cam_y / 44.0).floor() * 44.0;
         let mut gy = grid_world_start;
         while gy < cam_y + h + 44.0 {
-            draw_line(0.0, gy - cam_y, w, gy - cam_y, 1.0, alpha(palette::MUTED, 0.25));
+            draw_line(
+                0.0,
+                gy - cam_y,
+                w,
+                gy - cam_y,
+                1.0,
+                alpha(palette::MUTED, 0.25),
+            );
             gy += 44.0;
         }
 
         for pl in &plats {
+            let x = pl.center(elapsed);
             let sy = pl.y - cam_y;
             let col = pl.color();
             if pl.kind == Kind::Breakable {
                 // gebrochene Optik: zwei getrennte Hälften
-                draw_rectangle(pl.x - pl.w * 0.5, sy, pl.w * 0.42, 10.0, col);
-                draw_rectangle(pl.x + pl.w * 0.08, sy, pl.w * 0.42, 10.0, col);
+                draw_rectangle(x - pl.w * 0.5, sy, pl.w * 0.42, 10.0, col);
+                draw_rectangle(x + pl.w * 0.08, sy, pl.w * 0.42, 10.0, col);
             } else {
-                draw_rectangle(pl.x - pl.w * 0.5, sy, pl.w, 10.0, col);
-                draw_rectangle(pl.x - pl.w * 0.5, sy + 2.0, pl.w, 3.0, alpha(col, 0.5));
+                draw_rectangle(x - pl.w * 0.5, sy, pl.w, 10.0, col);
+                draw_rectangle(x - pl.w * 0.5, sy + 2.0, pl.w, 3.0, alpha(col, 0.5));
             }
         }
 
@@ -280,22 +300,103 @@ async fn run_game() -> u32 {
         draw_circle(p.x + 1.0, sy + 3.0, PLAYER_R, alpha(palette::FG, 0.10));
         draw_circle(p.x, sy, PLAYER_R, palette::YELLOW);
         draw_circle(p.x, sy, PLAYER_R - 6.0, alpha(WHITE, 0.55));
-        let look = if p.vx.abs() > 30.0 { (p.vx / MOVE_SPEED) * 3.0 } else { 0.0 };
+        let look = if p.vx.abs() > 30.0 {
+            (p.vx / MOVE_SPEED) * 3.0
+        } else {
+            0.0
+        };
         for side in [-1.0_f32, 1.0] {
             draw_circle(p.x + 5.0 * side, sy - 4.0, 3.5, WHITE);
-            draw_circle(p.x + 5.0 * side + look, sy - 4.0, 1.6, FG);
+            draw_circle(p.x + 5.0 * side + look, sy - 4.0, 1.6, BLACK);
         }
 
         // HUD
         draw_text(&format!("Punkte: {score}"), 14.0, 34.0, 20.0, FG);
-        let btxt = format!("Best: {}", best.max(score));
+        let btxt = format!("Bestwert: {}", best.max(score));
         let bdim = measure_text(&btxt, None, 20_u16, 1.0);
         draw_text(&btxt, w - bdim.width - 14.0, 34.0, 20.0, MUTED);
 
         if score == 0 {
-            text_centered("← → zum Bewegen", w * 0.5, 80.0, 18.0, MUTED);
+            text_centered("Pfeiltasten zum Bewegen", w * 0.5, 80.0, 18.0, MUTED);
         }
 
         next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeded_routes_are_reachable_with_the_game_physics() {
+        let width = 480.0;
+        for seed in 0..64 {
+            rand::srand(seed);
+            let mut route = vec2(width * 0.5, 0.0);
+            let mut level = 0;
+            let mut platforms = vec![Platform {
+                x: route.x,
+                y: route.y,
+                w: 230.0,
+                kind: Kind::Normal,
+                sway: 0.0,
+                used: false,
+            }];
+            add_platforms(&mut platforms, &mut route, &mut level, -10_000.0, width);
+            let anchors: Vec<_> = platforms
+                .iter()
+                .enumerate()
+                .filter(|(_, platform)| platform.kind == Kind::Normal)
+                .map(|(index, _)| index)
+                .collect();
+
+            for pair in anchors.windows(2) {
+                let from = &platforms[pair[0]];
+                let to = &platforms[pair[1]];
+                let target = vec2(to.x, to.y);
+                let mut candidates = [Platform {
+                    x: to.x,
+                    y: to.y,
+                    w: to.w,
+                    kind: to.kind,
+                    sway: to.sway,
+                    used: false,
+                }];
+                for edge in [-1.0, 1.0] {
+                    for velocity in [-MOVE_SPEED, MOVE_SPEED] {
+                        let mut player = Player {
+                            x: from.x + edge * (from.w * 0.5 + PLAYER_R * 0.7),
+                            y: from.y - PLAYER_R,
+                            vx: velocity,
+                            vy: JUMP_V,
+                        };
+                        for step in 0..120 {
+                            let error = target.x - (player.x + player.vx / STEERING);
+                            let direction = if error.abs() < 4.0 {
+                                0.0
+                            } else {
+                                error.signum()
+                            };
+                            step_player(
+                                &mut player,
+                                &mut candidates,
+                                direction,
+                                step as f32 * PHYSICS_STEP,
+                                width,
+                            );
+                            if (player.y + PLAYER_R - target.y).abs() < 0.01 && player.vy == JUMP_V
+                            {
+                                break;
+                            }
+                        }
+                        assert!(
+                            (player.y + PLAYER_R - target.y).abs() < 0.01 && player.vy == JUMP_V,
+                            "Seed {seed}, Route {pair:?}, Rand {edge}, Geschwindigkeit {velocity}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
