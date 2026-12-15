@@ -1,0 +1,9 @@
+[package]
+name = "doodle-balloon"
+version.workspace = true
+edition.workspace = true
+description = "Doodle Balloon – lenke deinen Ballon durch Wolken und Hindernisse"
+
+[dependencies]
+macroquad = { workspace = true }
+doodle-core = { workspace = true }

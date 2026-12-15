@@ -59,11 +59,42 @@ fn try_queue(pending: &mut Vec<(i32, i32)>, last: (i32, i32), d: (i32, i32)) {
     }
 }
 
-fn cell_center(p: Pos) -> (f32, f32) {
-    (
+fn cell_center(p: Pos) -> Vec2 {
+    vec2(
         LEFT + (p.0 as f32 + 0.5) * CELL,
         TOP + (p.1 as f32 + 0.5) * CELL,
     )
+}
+
+fn segment_center(previous: &[Pos], index: usize, target: Pos, progress: f32) -> Vec2 {
+    let source = previous.get(index).copied().unwrap_or(target);
+    cell_center(source).lerp(cell_center(target), progress)
+}
+
+fn draw_snake(snake: &[Pos], previous: &[Pos], progress: f32, from: (i32, i32), to: (i32, i32)) {
+    const BODY_WIDTH: f32 = CELL * 0.72;
+    let head = segment_center(previous, 0, snake[0], progress);
+    let mut ahead = head;
+    for (index, &target) in snake.iter().enumerate().skip(1) {
+        let center = segment_center(previous, index, target, progress);
+        // Die Segmente bleiben auch beim Abbiegen über die gemeinsame Zelle verbunden.
+        let corner = cell_center(target);
+        draw_line(ahead.x, ahead.y, corner.x, corner.y, BODY_WIDTH, GREEN);
+        draw_line(corner.x, corner.y, center.x, center.y, BODY_WIDTH, GREEN);
+        draw_circle(corner.x, corner.y, BODY_WIDTH * 0.5, GREEN);
+        draw_circle(center.x, center.y, BODY_WIDTH * 0.5, GREEN);
+        ahead = center;
+    }
+
+    draw_circle(head.x, head.y, CELL * 0.44, palette::ACCENT);
+    let from = vec2(from.0 as f32, from.1 as f32);
+    let to = vec2(to.0 as f32, to.1 as f32);
+    let facing = from.lerp(to, progress).normalize();
+    let side = vec2(-facing.y, facing.x);
+    for sign in [-1.0, 1.0] {
+        let eye = head + facing * 4.5 + side * 4.5 * sign;
+        draw_circle(eye.x, eye.y, 2.4, palette::BG);
+    }
 }
 
 #[macroquad::main(conf)]
@@ -108,9 +139,12 @@ async fn run_game() -> Option<u32> {
     // Kopf (erste Zelle) liegt in Bewegungsrichtung vorne: Kopf rechts,
     // Körper dahinter nach links – sonst stößt die Schlange sofort in sich selbst.
     let mut snake: Vec<Pos> = (0..4).map(|i| Pos(start_col - i, start_row)).collect();
+    let mut previous = snake.clone();
     let mut dir: (i32, i32) = (1, 0);
+    let mut previous_dir = dir;
     let mut pending: Vec<(i32, i32)> = Vec::new();
     let mut food = spawn_food(&snake);
+    let mut previous_food = food;
     let mut step_t = 0.155_f32;
     let mut acc = -0.75_f32;
     let mut score = 0_u32;
@@ -136,10 +170,13 @@ async fn run_game() -> Option<u32> {
             try_queue(&mut pending, dir, (0, 1));
         }
 
-        // Spiellogik fester Schrittziten
+        // Die Logik bleibt im Raster. Nur die Darstellung interpoliert die Zellschritte.
         acc += dt;
         while acc >= step_t {
             acc -= step_t;
+            previous.clone_from(&snake);
+            previous_dir = dir;
+            previous_food = food;
 
             if let Some(d) = pending.first().copied() {
                 pending.remove(0);
@@ -176,12 +213,18 @@ async fn run_game() -> Option<u32> {
             }
         }
 
+        let progress = (acc / step_t).clamp(0.0, 1.0);
+        // Frucht und Anzeige wechseln, wenn der sichtbare Kopf das Futter erreicht.
+        let bite_pending = previous_food != food && progress < 0.6;
+        let visible_score = score - u32::from(bite_pending);
+        let visible_food = if bite_pending { previous_food } else { food };
+
         // Darstellung
         clear_background(palette::BG);
         text_centered("Doodle Snake", LEFT + BOARD_W * 0.5, 52.0, 34.0, FG);
-        draw_text(&format!("Punkte: {score}"), LEFT, 92.0, 18.0, MUTED);
+        draw_text(&format!("Punkte: {visible_score}"), LEFT, 92.0, 18.0, MUTED);
         text_centered(
-            &format!("Bestwert: {}", best.max(score)),
+            &format!("Bestwert: {}", best.max(visible_score)),
             LEFT + BOARD_W * 0.5 + 130.0,
             92.0,
             18.0,
@@ -199,34 +242,11 @@ async fn run_game() -> Option<u32> {
             draw_line(LEFT, y, LEFT + BOARD_W, y, 1.0, alpha(palette::MUTED, 0.25));
         }
 
-        // Frucht
-        let (fx, fy) = cell_center(food);
-        draw_circle(fx, fy, CELL * 0.32, RED);
-        draw_rectangle(fx - 1.5, fy - CELL * 0.32 - 4.0, 3.0, 5.0, GREEN);
+        let fruit = cell_center(visible_food);
+        draw_circle(fruit.x, fruit.y, CELL * 0.32, RED);
+        draw_rectangle(fruit.x - 1.5, fruit.y - CELL * 0.32 - 4.0, 3.0, 5.0, GREEN);
 
-        // Schlange
-        for (i, p) in snake.iter().enumerate() {
-            let (x, y) = cell_center(*p);
-            let col = if i == 0 { palette::ACCENT } else { GREEN };
-            draw_rectangle(
-                x - CELL * 0.42,
-                y - CELL * 0.42,
-                CELL * 0.84,
-                CELL * 0.84,
-                col,
-            );
-        }
-        // Augen am Kopf (Richtung anzeigen)
-        let (hx, hy) = cell_center(snake[0]);
-        let perp = (dir.1 as f32, -dir.0 as f32);
-        for side in [-1.0, 1.0] {
-            draw_circle(
-                hx + dir.0 as f32 * 5.0 + perp.0 * 6.0 * side,
-                hy + dir.1 as f32 * 5.0 + perp.1 * 6.0 * side,
-                3.0,
-                palette::BG,
-            );
-        }
+        draw_snake(&snake, &previous, progress, previous_dir, dir);
 
         if acc < 0.0 {
             text_centered(
@@ -238,5 +258,30 @@ async fn run_game() -> Option<u32> {
             );
         }
         next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segments_interpolate_along_the_grid_and_new_tail_stays_in_place() {
+        let previous = [Pos(4, 4), Pos(3, 4)];
+        let head_target = Pos(4, 3);
+        let head_start = cell_center(previous[0]);
+        assert_eq!(segment_center(&previous, 0, head_target, 0.0), head_start);
+        assert_eq!(
+            segment_center(&previous, 0, head_target, 0.5),
+            head_start - vec2(0.0, CELL * 0.5)
+        );
+        assert_eq!(
+            segment_center(&previous, 0, head_target, 1.0),
+            cell_center(head_target)
+        );
+        assert_eq!(
+            segment_center(&previous, 2, previous[1], 0.5),
+            cell_center(previous[1])
+        );
     }
 }

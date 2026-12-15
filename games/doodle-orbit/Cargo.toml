@@ -1,0 +1,9 @@
+[package]
+name = "doodle-orbit"
+version.workspace = true
+edition.workspace = true
+description = "Doodle Orbit – Wechsle die Umlaufbahn und sammle Sterne"
+
+[dependencies]
+macroquad = { workspace = true }
+doodle-core = { workspace = true }

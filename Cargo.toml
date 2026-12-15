@@ -10,6 +10,10 @@ members = [
     "games/doodle-flappy",
     "games/doodle-pong",
     "games/doodle-breakout",
+    "games/doodle-orbit",
+    "games/doodle-echo",
+    "games/doodle-salvage",
+    "games/doodle-balloon",
 ]
 
 [workspace.package]

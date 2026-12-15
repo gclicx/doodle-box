@@ -820,6 +820,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "doodle-balloon"
+version = "0.4.0"
+dependencies = [
+ "doodle-core",
+ "macroquad",
+]
+
+[[package]]
 name = "doodle-breakout"
 version = "0.4.0"
 dependencies = [
@@ -833,6 +841,14 @@ version = "0.4.0"
 dependencies = [
  "doodle-meta",
  "epaint_default_fonts",
+ "macroquad",
+]
+
+[[package]]
+name = "doodle-echo"
+version = "0.4.0"
+dependencies = [
+ "doodle-core",
  "macroquad",
 ]
 
@@ -871,7 +887,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "doodle-orbit"
+version = "0.4.0"
+dependencies = [
+ "doodle-core",
+ "macroquad",
+]
+
+[[package]]
 name = "doodle-pong"
+version = "0.4.0"
+dependencies = [
+ "doodle-core",
+ "macroquad",
+]
+
+[[package]]
+name = "doodle-salvage"
 version = "0.4.0"
 dependencies = [
  "doodle-core",

@@ -5,7 +5,7 @@
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 
-cargo build --release
+cargo build --workspace --locked --release
 if ($LASTEXITCODE -ne 0) { throw "Build fehlgeschlagen." }
 
 $bundle = Join-Path (Get-Location) "Doodle Box"

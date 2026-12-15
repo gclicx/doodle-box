@@ -14,17 +14,26 @@ ohne Änderung am Launcher.
 | **Doodle Flappy** | Flattere zwischen den Röhren durch | Pfeil hoch / Leertaste / Klick, ESC |
 | **Doodle Pong** | Pong gegen den CPU-Spieler, bis 7 Punkte | Pfeiltasten hoch/runter / W+S, ESC |
 | **Doodle Breakout** | Zerlege die Mauer mit Ball und Schläger | Pfeiltasten / A+D, Leertaste / Klick für den Aufschlag, ESC |
+| **Doodle Orbit** | Wechsle zwischen drei Umlaufbahnen, meide Sperren und sammle Sterne | Pfeiltasten hoch/runter / W+S, ESC |
+| **Doodle Echo** | Merke dir Lichtfolgen und gib sie vorwärts oder rückwärts wieder | Pfeiltasten / WASD, ESC |
+| **Doodle Balloon** | Lenke einen Ballon durch Wolkenbögen, Seilslaloms und wandernde Lücken | Pfeiltasten / A+D oder Maus ziehen, ESC |
+| **Doodle Salvage** | Zerlege Meteore und birg Energiekerne für den nächsten Sektor | Pfeiltasten / WASD, Leertaste zum Feuern, ESC |
 
-Der Launcher zeigt Name, Beschreibung, Version und Programmdateipfad jedes
-Spiels an. Laufende Spiele erscheinen mit dem Status „Läuft“. Bestwerte
+Der Launcher zeigt Name und Beschreibung jedes Spiels. Im Tooltip stehen
+Version und Programmdateipfad. Laufende Spiele erscheinen mit dem Status „Läuft“. Bestwerte
 abgeschlossener Runden werden pro Spiel im Benutzerprofil gespeichert.
+Die Fenstergröße wird beim ersten Scan an die Spieleliste angepasst. Titel
+und Beschreibungen stehen jeweils auf einer Zeile.
 Launcher und Spiele verwenden einen schwarzen Hintergrund. Jedes Spiel hat
 eine eigene Akzentfarbe für seine Symbole und Schaltflächen.
 
-In **Jumper** bilden die grünen Plattformen eine durchgehende Route.
-Blaue Plattformen bewegen sich, orange zerbrechen nach einem Sprung.
-In **Flappy** und **Breakout** beginnt die Bewegung erst beim ersten
-Flattern bzw. Aufschlag.
+In **Jumper** wechseln sich Treppen, Slaloms und weite Sprünge ab. Grün
+markiert die durchgehende Route, Blau bewegt sich, Orange bricht und Lila
+federt dich höher. Rote Stacheln sind Landefallen, flackernde Bretter tragen
+in ihrer hellen Phase. In **Flappy** wechseln Steigflug, Sinkflug, Slalom und
+bewegliche Lücken. Die Röhren werden schneller und ihre Abstände variieren.
+Flappy und **Breakout** warten auf den ersten Flügelschlag bzw. Aufschlag.
+In **Orbit** beschleunigt der Umlauf mit der Zeit.
 
 ## Download & spielen (ohne Rust)
 
@@ -71,7 +80,11 @@ Doodle Box\
 ├── doodle-snake.exe
 ├── doodle-flappy.exe
 ├── doodle-pong.exe
-└── doodle-breakout.exe
+├── doodle-breakout.exe
+├── doodle-orbit.exe
+├── doodle-echo.exe
+├── doodle-salvage.exe
+└── doodle-balloon.exe
 ```
 
 Der Ordner darf beliebig verschoben werden – der Launcher findet die
@@ -133,7 +146,11 @@ und in der Liste.
     ├── doodle-jumper/
     ├── doodle-flappy/
     ├── doodle-pong/
-    └── doodle-breakout/
+    ├── doodle-breakout/
+    ├── doodle-orbit/
+    ├── doodle-echo/
+    ├── doodle-salvage/
+    └── doodle-balloon/
 ```
 
 ## Tastenkürzel

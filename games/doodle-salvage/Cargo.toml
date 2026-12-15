@@ -1,0 +1,9 @@
+[package]
+name = "doodle-salvage"
+version.workspace = true
+edition.workspace = true
+description = "Doodle Salvage – zerlege Meteore und birg ihre Kerne"
+
+[dependencies]
+macroquad = { workspace = true }
+doodle-core = { workspace = true }

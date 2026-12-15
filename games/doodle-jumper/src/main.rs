@@ -7,7 +7,7 @@
 
 doodle_meta!(
     "Doodle Jumper",
-    "Springe auf Plattformen immer höher – wie weit kommst du?",
+    "Klettere durch Slaloms, Sprungfolgen und riskante Abkürzungen",
     env!("CARGO_PKG_VERSION")
 );
 
@@ -25,8 +25,9 @@ const MOVE_SPEED: f32 = 360.0;
 const PHYSICS_STEP: f32 = 1.0 / 120.0;
 const STEERING: f32 = 14.0;
 const EDGE: f32 = 12.0;
-const MAX_ROUTE_GAP: f32 = 106.0;
-const MAX_ROUTE_SHIFT: f32 = 124.0;
+const SECTION_LEN: u32 = 6;
+const INTRO_LEN: u32 = 3;
+const SPRING_V: f32 = -815.0;
 
 fn conf() -> Conf {
     Conf {
@@ -51,8 +52,12 @@ enum Kind {
     Normal,
     Moving,
     Breakable,
+    Spring,
+    Phase,
+    Spikes,
 }
 
+#[derive(Clone, Copy)]
 struct Platform {
     x: f32,
     y: f32,
@@ -67,68 +72,157 @@ impl Platform {
         self.x + self.sway * (2.1 * time + self.y).sin()
     }
 
+    fn solidity(&self, time: f32) -> f32 {
+        if self.kind == Kind::Phase {
+            0.5 + 0.5 * (2.6 * time + self.y * 0.041).cos()
+        } else {
+            1.0
+        }
+    }
+
     fn color(&self) -> Color {
         match self.kind {
             Kind::Normal => GREEN,
             Kind::Moving => BLUE,
             Kind::Breakable => ORANGE,
+            Kind::Spring => Color::from_rgba(199, 165, 255, 255),
+            Kind::Phase => palette::ACCENT,
+            Kind::Spikes => palette::RED,
         }
     }
 }
 
-fn route_step(previous: Vec2, level: u32, width: f32) -> Platform {
-    let difficulty = (level as f32 / 28.0).min(1.0);
-    let half_width = 56.0 - 17.0 * difficulty;
-    let gap = rand::gen_range(68.0, 80.0 + (MAX_ROUTE_GAP - 80.0) * difficulty);
-    let shift = 64.0 + (MAX_ROUTE_SHIFT - 64.0) * difficulty;
-    let margin = half_width + EDGE;
-    let x = rand::gen_range(
-        (previous.x - shift).max(margin),
-        (previous.x + shift).min(width - margin),
-    );
-    Platform {
-        x,
-        y: previous.y - gap,
-        w: 2.0 * half_width,
-        kind: Kind::Normal,
-        sway: 0.0,
-        used: false,
-    }
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Layout {
+    Intro,
+    Steps,
+    Slalom,
+    LongJumps,
 }
 
-fn add_platforms(
-    platforms: &mut Vec<Platform>,
-    route: &mut Vec2,
-    level: &mut u32,
-    limit: f32,
-    width: f32,
-) {
-    while route.y > limit {
-        let next = route_step(*route, *level, width);
-        // Bewegliche und brüchige Plattformen sind Abkürzungen oder Rettungspunkte.
-        // Die Route aus grünen Plattformen bleibt durchgehend begehbar.
-        if *level >= 4 && rand::gen_range(0, 3) != 0 {
-            let kind = if rand::gen_range(0, 2) == 0 {
-                Kind::Moving
+struct Route {
+    last: Vec2,
+    level: u32,
+    layout: Layout,
+    side: f32,
+}
+
+impl Route {
+    fn new(last: Vec2) -> Self {
+        Self {
+            last,
+            level: 0,
+            layout: Layout::Intro,
+            side: 1.0,
+        }
+    }
+
+    fn next(&mut self, width: f32) -> Platform {
+        let offset = self.level.saturating_sub(INTRO_LEN) % SECTION_LEN;
+        if self.level >= INTRO_LEN && offset == 0 {
+            let layouts: Vec<_> = [Layout::Steps, Layout::Slalom, Layout::LongJumps]
+                .into_iter()
+                .filter(|layout| *layout != self.layout)
+                .collect();
+            self.layout = layouts[rand::gen_range(0, layouts.len())];
+            self.side = if rand::gen_range(0, 2) == 0 {
+                -1.0
             } else {
-                Kind::Breakable
+                1.0
             };
-            let sway = if kind == Kind::Moving { 30.0 } else { 0.0 };
-            let w = 70.0;
-            let margin = EDGE + w * 0.5 + sway;
-            let side = if next.x < width * 0.5 { 1.0 } else { -1.0 };
-            let x = ((route.x + next.x) * 0.5 + 96.0 * side).clamp(margin, width - margin);
-            platforms.push(Platform {
-                x,
-                y: (route.y + next.y) * 0.5,
-                w,
-                kind,
-                sway,
-                used: false,
-            });
         }
-        *route = vec2(next.x, next.y);
-        *level += 1;
+
+        let difficulty = (self.level as f32 / 26.0).min(1.0);
+        let half_width = 49.0 - 20.0 * difficulty + rand::gen_range(-3.0, 4.0);
+        let margin = half_width + EDGE;
+        let (shift, gap) = match self.layout {
+            Layout::Intro => (rand::gen_range(-57.0, 57.0), rand::gen_range(73.0, 91.0)),
+            Layout::Steps => {
+                if self.last.x + self.side * 72.0 < margin
+                    || self.last.x + self.side * 72.0 > width - margin
+                {
+                    self.side = -self.side;
+                }
+                (
+                    self.side * rand::gen_range(47.0, 88.0),
+                    rand::gen_range(65.0, 90.0),
+                )
+            }
+            Layout::Slalom => {
+                self.side = -self.side;
+                (
+                    self.side * rand::gen_range(87.0, 125.0 + 17.0 * difficulty),
+                    rand::gen_range(79.0, 107.0),
+                )
+            }
+            Layout::LongJumps => {
+                let side = if self.last.x > width * 0.5 { -1.0 } else { 1.0 };
+                (
+                    side * rand::gen_range(65.0, 110.0 + 15.0 * difficulty),
+                    rand::gen_range(105.0, 120.0 + 7.0 * difficulty),
+                )
+            }
+        };
+        self.level += 1;
+        self.last = vec2(
+            (self.last.x + shift).clamp(margin, width - margin),
+            self.last.y - gap,
+        );
+        Platform {
+            x: self.last.x,
+            y: self.last.y,
+            w: 2.0 * half_width,
+            kind: Kind::Normal,
+            sway: 0.0,
+            used: false,
+        }
+    }
+}
+
+fn add_platforms(platforms: &mut Vec<Platform>, route: &mut Route, limit: f32, width: f32) {
+    while route.last.y > limit {
+        let previous = route.last;
+        let next = route.next(width);
+        // Optionale Routen liegen seitlich der festen Hauptstrecke.
+        if route.level > INTRO_LEN && rand::gen_range(0, 4) != 0 {
+            let kind = match rand::gen_range(0, 8) {
+                0 | 1 => Kind::Moving,
+                2 | 3 => Kind::Breakable,
+                4 => Kind::Spring,
+                5 => Kind::Phase,
+                _ => Kind::Spikes,
+            };
+            let sway = if kind == Kind::Moving {
+                rand::gen_range(26.0, 49.0)
+            } else {
+                0.0
+            };
+            let w = rand::gen_range(50.0, 73.0);
+            let margin = EDGE + w * 0.5 + sway;
+            let mid_x = (previous.x + next.x) * 0.5;
+            let side = if mid_x < width * 0.5 { 1.0 } else { -1.0 };
+            let x = if kind == Kind::Spikes {
+                // Gezielte Landefallen bleiben außerhalb des Korridors der Hauptroute.
+                let corridor_margin = 64.0 + w * 0.5;
+                if side > 0.0 {
+                    previous.x.max(next.x) + corridor_margin
+                } else {
+                    previous.x.min(next.x) - corridor_margin
+                }
+            } else {
+                (mid_x + rand::gen_range(80.0, 120.0) * side).clamp(margin, width - margin)
+            };
+            if (margin..=width - margin).contains(&x) {
+                platforms.push(Platform {
+                    x,
+                    y: (previous.y + next.y) * 0.5,
+                    w,
+                    kind,
+                    sway,
+                    used: false,
+                });
+            }
+        }
         platforms.push(next);
     }
 }
@@ -137,7 +231,14 @@ fn steer(vx: f32, direction: f32) -> f32 {
     vx + (direction * MOVE_SPEED - vx) * STEERING * PHYSICS_STEP
 }
 
-fn step_player(p: &mut Player, platforms: &mut [Platform], input: f32, time: f32, width: f32) {
+/// Gibt bei einer Landung auf Stacheln `false` zurück.
+fn step_player(
+    p: &mut Player,
+    platforms: &mut [Platform],
+    input: f32,
+    time: f32,
+    width: f32,
+) -> bool {
     p.vx = steer(p.vx, input);
     let prev_bottom = p.y + PLAYER_R;
     p.vy += GRAVITY * PHYSICS_STEP;
@@ -149,21 +250,33 @@ fn step_player(p: &mut Player, platforms: &mut [Platform], input: f32, time: f32
 
     let bottom = p.y + PLAYER_R;
     if p.vy <= 0.0 {
-        return;
+        return true;
     }
     for platform in platforms.iter_mut().rev() {
-        if platform.used || platform.y < prev_bottom || platform.y > bottom {
+        if platform.used
+            || platform.y < prev_bottom
+            || platform.y > bottom
+            || platform.solidity(time) < 0.40
+        {
             continue;
         }
         let fraction = (platform.y - prev_bottom) / (p.vy * PHYSICS_STEP);
         let x_at_landing = wrap(prev_x + dx * fraction);
         if (x_at_landing - platform.center(time)).abs() <= platform.w * 0.5 + PLAYER_R * 0.7 {
+            if platform.kind == Kind::Spikes {
+                return false;
+            }
             p.y = platform.y - PLAYER_R;
-            p.vy = JUMP_V;
+            p.vy = if platform.kind == Kind::Spring {
+                SPRING_V
+            } else {
+                JUMP_V
+            };
             platform.used = platform.kind == Kind::Breakable;
             break;
         }
     }
+    true
 }
 
 #[macroquad::main(conf)]
@@ -175,8 +288,8 @@ async fn main() {
         "Immer höher springen",
         &[
             "Pfeiltasten oder A/D zum Bewegen",
-            "Die grünen Plattformen zeigen den Weg",
-            "Blau bewegt sich, Orange hält einen Sprung",
+            "Grün zeigt den sicheren Weg durch die Sprungfolgen",
+            "Weiche roten Stacheln aus und achte auf Flackerbretter",
         ],
         THEME,
     )
@@ -215,8 +328,7 @@ async fn run_game() -> Option<u32> {
         used: false,
     }];
     let base_y = plats[0].y;
-    let mut route = vec2(plats[0].x, base_y);
-    let mut level = 0;
+    let mut route = Route::new(vec2(plats[0].x, base_y));
     let mut elapsed = 0.0;
     let mut accumulator = 0.0;
 
@@ -242,12 +354,14 @@ async fn run_game() -> Option<u32> {
         let left = is_key_down(KeyCode::Left) || is_key_down(KeyCode::A);
         let input = (i32::from(right) - i32::from(left)) as f32;
 
-        add_platforms(&mut plats, &mut route, &mut level, cam_y - 160.0, w);
+        add_platforms(&mut plats, &mut route, cam_y - 180.0, w);
         accumulator += dt;
         while accumulator >= PHYSICS_STEP {
             accumulator -= PHYSICS_STEP;
             elapsed += PHYSICS_STEP;
-            step_player(&mut p, &mut plats, input, elapsed, w);
+            if !step_player(&mut p, &mut plats, input, elapsed, w) {
+                return Some(score);
+            }
         }
 
         // Sichtbare Region aufräumen
@@ -285,30 +399,62 @@ async fn run_game() -> Option<u32> {
             let x = pl.center(elapsed);
             let sy = pl.y - cam_y;
             let col = pl.color();
-            if pl.kind == Kind::Breakable {
+            if pl.kind == Kind::Spikes {
+                let left = x - pl.w * 0.5;
+                let stride = pl.w / 5.0;
+                for i in 0..5 {
+                    let px = left + i as f32 * stride;
+                    draw_triangle(
+                        vec2(px, sy + 8.0),
+                        vec2(px + stride * 0.5, sy),
+                        vec2(px + stride, sy + 8.0),
+                        col,
+                    );
+                }
+            } else if pl.kind == Kind::Phase {
+                let opacity = pl.solidity(elapsed);
+                draw_rectangle_lines(x - pl.w * 0.5, sy, pl.w, 9.0, 1.0, alpha(col, 0.52));
+                draw_rectangle(
+                    x - pl.w * 0.5,
+                    sy,
+                    pl.w,
+                    9.0,
+                    alpha(col, if opacity >= 0.40 { opacity } else { 0.08 }),
+                );
+            } else if pl.kind == Kind::Breakable {
                 // gebrochene Optik: zwei getrennte Hälften
                 draw_rectangle(x - pl.w * 0.5, sy, pl.w * 0.42, 10.0, col);
                 draw_rectangle(x + pl.w * 0.08, sy, pl.w * 0.42, 10.0, col);
             } else {
                 draw_rectangle(x - pl.w * 0.5, sy, pl.w, 10.0, col);
-                draw_rectangle(x - pl.w * 0.5, sy + 2.0, pl.w, 3.0, alpha(col, 0.5));
+                if pl.kind == Kind::Spring {
+                    for dx in [-9.0, 9.0] {
+                        draw_line(x + dx - 4.0, sy + 5.0, x + dx, sy - 5.0, 2.0, FG);
+                        draw_line(x + dx, sy - 5.0, x + dx + 4.0, sy + 5.0, 2.0, FG);
+                    }
+                } else {
+                    draw_rectangle(x - pl.w * 0.5, sy + 2.0, pl.w, 3.0, alpha(col, 0.5));
+                }
             }
         }
 
-        // Spiel-Figur: schattierter Kreis mit Augen
+        // Eigener kugelförmiger Rotorläufer. Der Propeller beschleunigt beim Aufstieg.
         let sy = p.y - cam_y;
-        draw_circle(p.x + 1.0, sy + 3.0, PLAYER_R, alpha(palette::FG, 0.10));
-        draw_circle(p.x, sy, PLAYER_R, palette::YELLOW);
-        draw_circle(p.x, sy, PLAYER_R - 6.0, alpha(WHITE, 0.55));
-        let look = if p.vx.abs() > 30.0 {
-            (p.vx / MOVE_SPEED) * 3.0
-        } else {
-            0.0
-        };
-        for side in [-1.0_f32, 1.0] {
-            draw_circle(p.x + 5.0 * side, sy - 4.0, 3.5, WHITE);
-            draw_circle(p.x + 5.0 * side + look, sy - 4.0, 1.6, BLACK);
-        }
+        let tilt = (p.vx / MOVE_SPEED) * 5.0;
+        draw_poly(p.x, sy, 6, PLAYER_R + 1.0, 30.0, palette::YELLOW);
+        draw_rectangle(p.x - 8.0, sy - 5.0, 16.0, 7.0, BLACK);
+        draw_circle(p.x - 3.0 + tilt * 0.35, sy - 2.0, 1.6, WHITE);
+        draw_circle(p.x + 3.0 + tilt * 0.35, sy - 2.0, 1.6, WHITE);
+        draw_line(p.x, sy - 12.0, p.x + tilt, sy - 19.0, 2.0, FG);
+        let rotor = 7.0 + 8.0 * (elapsed * 24.0).cos().abs();
+        draw_line(
+            p.x + tilt - rotor,
+            sy - 19.0,
+            p.x + tilt + rotor,
+            sy - 19.0,
+            2.4,
+            FG,
+        );
 
         // HUD
         draw_text(&format!("Punkte: {score}"), 14.0, 34.0, 20.0, FG);
@@ -333,17 +479,25 @@ mod tests {
         let width = 480.0;
         for seed in 0..64 {
             rand::srand(seed);
-            let mut route = vec2(width * 0.5, 0.0);
-            let mut level = 0;
+            let mut route = Route::new(vec2(width * 0.5, 0.0));
             let mut platforms = vec![Platform {
-                x: route.x,
-                y: route.y,
+                x: route.last.x,
+                y: route.last.y,
                 w: 230.0,
                 kind: Kind::Normal,
                 sway: 0.0,
                 used: false,
             }];
-            add_platforms(&mut platforms, &mut route, &mut level, -10_000.0, width);
+            add_platforms(&mut platforms, &mut route, -10_000.0, width);
+            for kind in [
+                Kind::Moving,
+                Kind::Breakable,
+                Kind::Spring,
+                Kind::Phase,
+                Kind::Spikes,
+            ] {
+                assert!(platforms.iter().any(|platform| platform.kind == kind));
+            }
             let anchors: Vec<_> = platforms
                 .iter()
                 .enumerate()
@@ -352,17 +506,21 @@ mod tests {
                 .collect();
 
             for pair in anchors.windows(2) {
+                for trap in platforms[pair[0] + 1..pair[1]]
+                    .iter()
+                    .filter(|p| p.kind == Kind::Spikes)
+                {
+                    let a = platforms[pair[0]].x;
+                    let b = platforms[pair[1]].x;
+                    assert!(
+                        trap.x + trap.w * 0.5 <= a.min(b) - 63.0
+                            || trap.x - trap.w * 0.5 >= a.max(b) + 63.0
+                    );
+                }
                 let from = &platforms[pair[0]];
                 let to = &platforms[pair[1]];
                 let target = vec2(to.x, to.y);
-                let mut candidates = [Platform {
-                    x: to.x,
-                    y: to.y,
-                    w: to.w,
-                    kind: to.kind,
-                    sway: to.sway,
-                    used: false,
-                }];
+                let mut candidates = [*to];
                 for edge in [-1.0, 1.0] {
                     for velocity in [-MOVE_SPEED, MOVE_SPEED] {
                         let mut player = Player {
@@ -378,13 +536,13 @@ mod tests {
                             } else {
                                 error.signum()
                             };
-                            step_player(
+                            assert!(step_player(
                                 &mut player,
                                 &mut candidates,
                                 direction,
                                 step as f32 * PHYSICS_STEP,
                                 width,
-                            );
+                            ));
                             if (player.y + PLAYER_R - target.y).abs() < 0.01 && player.vy == JUMP_V
                             {
                                 break;
@@ -398,5 +556,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn special_platforms_respond_on_landing() {
+        let fall = || Player {
+            x: 240.0,
+            y: -PLAYER_R - 1.0,
+            vx: 0.0,
+            vy: 200.0,
+        };
+        let platform = Platform {
+            x: 240.0,
+            y: 0.0,
+            w: 60.0,
+            kind: Kind::Spikes,
+            sway: 0.0,
+            used: false,
+        };
+        assert!(!step_player(&mut fall(), &mut [platform], 0.0, 0.0, 480.0));
+
+        let mut spring = fall();
+        assert!(step_player(
+            &mut spring,
+            &mut [Platform {
+                kind: Kind::Spring,
+                ..platform
+            }],
+            0.0,
+            0.0,
+            480.0
+        ));
+        assert_eq!(spring.vy, SPRING_V);
+
+        let mut phased = fall();
+        let phase = Platform {
+            kind: Kind::Phase,
+            ..platform
+        };
+        assert!(step_player(
+            &mut phased,
+            &mut [phase],
+            0.0,
+            std::f32::consts::PI / 2.6,
+            480.0
+        ));
+        assert!(phased.vy > 0.0);
     }
 }

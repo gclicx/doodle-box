@@ -34,6 +34,12 @@ const WARNING: Color32 = Color32::from_rgb(255, 164, 151);
 const RUNNING: Color32 = Color32::from_rgb(137, 234, 187);
 const INK: Color32 = Color32::from_gray(18);
 const BUTTON_RADIUS: u8 = 7;
+const ICON_SIZE: f32 = 34.0;
+const TITLE_SIZE: f32 = 17.0;
+const DESCRIPTION_SIZE: f32 = 14.0;
+const ROW_HEIGHT: f32 = 48.0;
+const ROW_GAP: f32 = 5.0;
+const CHROME_HEIGHT: f32 = 156.0;
 
 /// Ein gefundenes Spiel.
 struct GameEntry {
@@ -56,13 +62,15 @@ struct LauncherApp {
     scan: Option<Receiver<Vec<GameEntry>>>,
     running: Vec<RunningGame>,
     status: String,
+    fit_on_start: bool,
 }
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([780.0, 710.0])
+            .with_inner_size([940.0, 670.0])
             .with_min_inner_size([490.0, 390.0]),
+        persist_window: false,
         ..Default::default()
     };
     eframe::run_native(
@@ -75,6 +83,7 @@ fn main() -> eframe::Result {
                 scan: None,
                 running: Vec::new(),
                 status: String::new(),
+                fit_on_start: true,
             };
             app.rescan(&cc.egui_ctx);
             Ok(Box::new(app))
@@ -253,7 +262,7 @@ impl LauncherApp {
         }
     }
 
-    fn poll_scan(&mut self) {
+    fn poll_scan(&mut self, ctx: &egui::Context) {
         let Some(scan) = &self.scan else {
             return;
         };
@@ -261,6 +270,12 @@ impl LauncherApp {
             Ok(games) => {
                 self.status = format!("{} gefunden", game_count(games.len()));
                 self.games = games;
+                if std::mem::take(&mut self.fit_on_start) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(initial_size(
+                        ctx,
+                        &self.games,
+                    )));
+                }
             }
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => self.status = "Spielsuche fehlgeschlagen".into(),
@@ -272,10 +287,11 @@ impl LauncherApp {
         let Some(entry) = self.games.get(index).filter(|entry| entry.has_meta) else {
             return;
         };
-        if self.running.iter().any(|game| game.path == entry.path) {
+        let path = &entry.path;
+        if self.running.iter().any(|game| &game.path == path) {
             return;
         }
-        let mut cmd = Command::new(&entry.path);
+        let mut cmd = Command::new(path);
         #[cfg(windows)]
         {
             // Im Release-Launcher (GUI-Subsystem) kein Konsolen-Flash.
@@ -289,7 +305,7 @@ impl LauncherApp {
                 self.status = format!("Gestartet: {}", entry.name);
                 self.running.push(RunningGame {
                     name: entry.name.clone(),
-                    path: entry.path.clone(),
+                    path: path.clone(),
                     child,
                 });
             }
@@ -340,9 +356,40 @@ fn game_count(count: usize) -> String {
     }
 }
 
-impl eframe::App for LauncherApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_scan();
+fn initial_size(ctx: &egui::Context, entries: &[GameEntry]) -> egui::Vec2 {
+    let monitor = ctx
+        .input(|i| i.viewport().monitor_size)
+        .unwrap_or(vec2(1152.0, 900.0));
+    let widest = ctx.fonts(|fonts| {
+        entries
+            .iter()
+            .flat_map(|entry| {
+                [
+                    (&entry.name, TITLE_SIZE),
+                    (&entry.description, DESCRIPTION_SIZE),
+                ]
+            })
+            .map(|(text, size)| {
+                fonts
+                    .layout_no_wrap(text.clone(), egui::FontId::proportional(size), FG)
+                    .size()
+                    .x
+            })
+            .fold(0.0_f32, f32::max)
+    });
+    let height = CHROME_HEIGHT + entries.len() as f32 * (ROW_HEIGHT + ROW_GAP);
+    vec2(
+        (widest + 268.0).clamp(
+            750.0_f32.min(monitor.x - 32.0),
+            (monitor.x - 32.0).max(490.0),
+        ),
+        height.clamp(390.0, (monitor.y - 78.0).max(390.0)),
+    )
+}
+
+impl LauncherApp {
+    fn render(&mut self, ctx: &egui::Context) {
+        self.poll_scan(ctx);
         self.poll_running();
         if self.scan.is_some() || !self.running.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -371,17 +418,17 @@ impl eframe::App for LauncherApp {
             });
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(24, 19)))
+            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(22, 12)))
             .show(ctx, |ui| {
                 Frame::new()
                     .corner_radius(10)
                     .stroke(Stroke::new(1.0_f32, BORDER))
-                    .inner_margin(Margin::symmetric(21, 15))
+                    .inner_margin(Margin::symmetric(18, 8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
-                                ui.heading(RichText::new("Doodle Box").size(37.0).strong().color(FG));
+                                ui.heading(RichText::new("Doodle Box").size(29.0).strong().color(FG));
                                 ui.label(RichText::new(game_count(self.games.len())).color(MUTED));
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -394,11 +441,11 @@ impl eframe::App for LauncherApp {
                             });
                         });
                     });
-                ui.add_space(9.0);
+                ui.add_space(5.0);
 
                 let mut launch = None;
                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 9.0;
+                    ui.spacing_mut().item_spacing.y = ROW_GAP;
                     if self.games.is_empty() && self.scan.is_none() {
                         Frame::new().stroke(Stroke::new(1.0_f32, BORDER)).corner_radius(10).inner_margin(16).show(ui, |ui| {
                             ui.heading("Keine Spiele gefunden");
@@ -420,6 +467,12 @@ impl eframe::App for LauncherApp {
     }
 }
 
+impl eframe::App for LauncherApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.render(ctx);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Emblem {
     Bricks,
@@ -427,6 +480,10 @@ enum Emblem {
     Jump,
     Paddles,
     Snake,
+    Orbit,
+    Echo,
+    Salvage,
+    Balloon,
     Game,
 }
 
@@ -437,11 +494,15 @@ fn game_style(path: &Path) -> (Emblem, Color32) {
         .map(str::to_ascii_lowercase)
         .as_deref()
     {
+        Some("doodle-balloon") => (Emblem::Balloon, [144, 210, 253]),
         Some("doodle-breakout") => (Emblem::Bricks, [255, 155, 132]),
         Some("doodle-flappy") => (Emblem::Wing, [255, 211, 108]),
         Some("doodle-jumper") => (Emblem::Jump, [199, 165, 255]),
         Some("doodle-pong") => (Emblem::Paddles, [119, 213, 233]),
         Some("doodle-snake") => (Emblem::Snake, [121, 220, 159]),
+        Some("doodle-orbit") => (Emblem::Orbit, [244, 145, 190]),
+        Some("doodle-echo") => (Emblem::Echo, [137, 224, 213]),
+        Some("doodle-salvage") => (Emblem::Salvage, [167, 193, 255]),
         _ => (Emblem::Game, [174, 177, 251]),
     };
     (emblem, Color32::from_rgb(r, g, b))
@@ -457,10 +518,10 @@ fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
 }
 
 fn draw_emblem(ui: &mut egui::Ui, emblem: Emblem, accent: Color32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ICON_SIZE, ICON_SIZE), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, 9.0, accent);
-    let p = |x, y| rect.center() + vec2(x, y);
+    let p = |x, y| rect.center() + vec2(x, y) * 0.72;
     let ink = Stroke::new(2.4_f32, INK);
     let block =
         |x, y, w, h| painter.rect_filled(Rect::from_min_size(p(x, y), vec2(w, h)), 2.0, INK);
@@ -507,6 +568,37 @@ fn draw_emblem(ui: &mut egui::Ui, emblem: Emblem, accent: Color32) {
             painter.circle_filled(p(10.0, 4.0), 4.2, INK);
             painter.circle_filled(p(10.0, 4.0), 1.1, accent);
         }
+        Emblem::Orbit => {
+            painter.circle_stroke(p(0.0, 0.0), 12.0, ink);
+            painter.circle_filled(p(0.0, 0.0), 3.2, INK);
+            painter.circle_filled(p(9.0, -8.0), 4.1, INK);
+        }
+        Emblem::Echo => {
+            for (x, y) in [(0.0, -10.0), (10.0, 0.0), (0.0, 10.0), (-10.0, 0.0)] {
+                painter.circle_filled(p(x, y), 3.6, INK);
+            }
+            painter.circle_filled(p(0.0, 0.0), 2.0, INK);
+        }
+        Emblem::Salvage => {
+            painter.add(Shape::convex_polygon(
+                vec![
+                    p(0.0, -13.0),
+                    p(10.0, 5.0),
+                    p(5.0, 10.0),
+                    p(-5.0, 10.0),
+                    p(-10.0, 5.0),
+                ],
+                INK,
+                Stroke::NONE,
+            ));
+            painter.circle_filled(p(0.0, 0.0), 3.0, accent);
+        }
+        Emblem::Balloon => {
+            painter.circle_filled(p(0.0, -4.0), 8.0, INK);
+            painter.line_segment([p(-5.0, 4.0), p(-3.0, 10.0)], ink);
+            painter.line_segment([p(5.0, 4.0), p(3.0, 10.0)], ink);
+            block(-5.0, 9.0, 7.0, 4.0);
+        }
         Emblem::Game => {
             painter.add(Shape::convex_polygon(
                 vec![p(-5.0, -10.0), p(11.0, 0.0), p(-5.0, 10.0)],
@@ -520,67 +612,64 @@ fn draw_emblem(ui: &mut egui::Ui, emblem: Emblem, accent: Color32) {
 fn draw_game_card(ui: &mut egui::Ui, entry: &GameEntry, running: bool) -> bool {
     ui.push_id(&entry.path, |ui| {
         let (emblem, accent) = game_style(&entry.path);
-        let row =
-            Frame::new()
-                .inner_margin(Margin::symmetric(14, 11))
-                .show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        draw_emblem(ui, emblem, accent);
-                        let right_width = 115.0;
-                        let info_width =
-                            (ui.available_width() - right_width - ui.spacing().item_spacing.x)
-                                .max(0.0);
-                        ui.allocate_ui_with_layout(
-                            vec2(info_width, 0.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                ui.set_width(info_width);
-                                ui.spacing_mut().item_spacing.y = 3.0;
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&entry.name).size(20.0).strong().color(FG),
-                                    )
-                                    .wrap(),
+        let hint = format!(
+            "{}\nVersion {}\nDatei: {}",
+            entry.description,
+            entry.version,
+            entry.path.display()
+        );
+        let row = Frame::new()
+            .inner_margin(Margin::symmetric(13, 4))
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    draw_emblem(ui, emblem, accent);
+                    let right_width = 115.0;
+                    let info_width =
+                        (ui.available_width() - right_width - ui.spacing().item_spacing.x).max(0.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(info_width, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(info_width);
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&entry.name)
+                                        .size(TITLE_SIZE)
+                                        .strong()
+                                        .color(FG),
                                 )
-                                .on_hover_text(format!("Datei: {}", entry.path.display()));
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&entry.description)
-                                            .color(if entry.has_meta { MUTED } else { WARNING }),
-                                    )
-                                    .wrap(),
-                                );
-                                if entry.has_meta {
-                                    ui.label(
-                                        RichText::new(format!("v{}", entry.version))
-                                            .size(11.0)
-                                            .color(MUTED),
-                                    );
-                                }
-                            },
+                                .truncate(),
+                            )
+                            .on_hover_text(&hint);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&entry.description)
+                                        .size(DESCRIPTION_SIZE)
+                                        .color(if entry.has_meta { MUTED } else { WARNING }),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&hint);
+                        },
+                    );
+                    if entry.has_meta && !running {
+                        solid_button(ui, "Spielen", vec2(right_width, 34.0), accent, INK, true)
+                    } else {
+                        let (label, color) = if running {
+                            ("Läuft", RUNNING)
+                        } else {
+                            ("Nicht verfügbar", MUTED)
+                        };
+                        ui.add_sized(
+                            vec2(right_width, 34.0),
+                            egui::Label::new(RichText::new(label).color(color).strong()),
                         );
-                        ui.vertical(|ui| {
-                            ui.add_space(7.0);
-                            if !entry.has_meta || running {
-                                let (label, color) = if running {
-                                    ("Läuft", RUNNING)
-                                } else {
-                                    ("Nicht verfügbar", MUTED)
-                                };
-                                ui.add_sized(
-                                    vec2(right_width, 39.0),
-                                    egui::Label::new(RichText::new(label).color(color).strong()),
-                                );
-                                return false;
-                            }
-
-                            solid_button(ui, "Spielen", vec2(right_width, 39.0), accent, INK, true)
-                        })
-                        .inner
-                    })
-                    .inner
-                });
-
+                        false
+                    }
+                })
+                .inner
+            });
         let hovering = ui.rect_contains_pointer(row.response.rect);
         let blend = ui
             .ctx()
@@ -751,5 +840,75 @@ mod tests {
         let idle_again = render(0.60, vec![]);
         assert_eq!(idle_again.rect, rest.rect);
         assert_eq!(idle_again.fill, fill);
+    }
+
+    #[test]
+    fn nine_games_fit_at_startup_without_eliding_lines() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let entries = [
+            "Balloon", "Breakout", "Echo", "Flappy", "Jumper", "Orbit", "Pong", "Salvage", "Snake",
+        ];
+        let description =
+            "Manövriere durch Meteoritenfelder, zerlege Brocken und berge ihre Energiekerne";
+        let games: Vec<_> = entries
+            .into_iter()
+            .map(|name| GameEntry {
+                name: format!("Doodle {name}"),
+                description: description.into(),
+                version: "0.4.0".into(),
+                path: PathBuf::from(format!("doodle-{}.exe", name.to_lowercase())),
+                has_meta: true,
+            })
+            .collect();
+        let mut app = LauncherApp {
+            games,
+            scan: None,
+            running: Vec::new(),
+            status: String::new(),
+            fit_on_start: false,
+        };
+        let mut size = vec2(0.0, 0.0);
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .monitor_size = Some(vec2(1366.0, 768.0));
+        let _ = ctx.run(input, |ctx| size = initial_size(ctx, &app.games));
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let _ = ctx.run(input.clone(), |ctx| app.render(ctx));
+        let frame = ctx.run(input, |ctx| app.render(ctx));
+        let text: Vec<_> = frame
+            .shapes
+            .iter()
+            .filter_map(|clip| {
+                if let Shape::Text(shape) = &clip.shape {
+                    Some((shape, clip.clip_rect))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for entry in &app.games {
+            let (title, clip) = text
+                .iter()
+                .find(|(t, _)| t.galley.text() == entry.name)
+                .unwrap_or_else(|| panic!("{} fehlt im Startfenster", entry.name));
+            assert!(!title.galley.elided);
+            assert!(title.pos.y + title.galley.size().y <= clip.bottom());
+        }
+        let descriptions: Vec<_> = text
+            .iter()
+            .filter(|(t, _)| t.galley.text() == description)
+            .collect();
+        assert_eq!(descriptions.len(), entries.len());
+        assert!(descriptions
+            .iter()
+            .all(|(t, r)| !t.galley.elided && t.pos.y + t.galley.size().y <= r.bottom()));
     }
 }

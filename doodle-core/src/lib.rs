@@ -83,6 +83,10 @@ impl GameTheme {
     pub const FLAPPY: Self = Self::new(255, 211, 108);
     pub const JUMPER: Self = Self::new(199, 165, 255);
     pub const PONG: Self = Self::new(119, 213, 233);
+    pub const ORBIT: Self = Self::new(244, 145, 190);
+    pub const BALLOON: Self = Self::new(144, 210, 253);
+    pub const SALVAGE: Self = Self::new(167, 193, 255);
+    pub const ECHO: Self = Self::new(137, 224, 213);
     pub const SNAKE: Self = Self::new(121, 220, 159);
     const RECORD: Self = Self::SNAKE;
 
