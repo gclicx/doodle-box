@@ -42,8 +42,14 @@ Fertige Windows-Builds gibt es unter
 (Windows 10/11, 64-Bit): ZIP entpacken, `Doodle Box.exe` doppelklicken,
 Spiel anklicken – fertig. Die Exe ist nicht signiert; falls SmartScreen beim
 ersten Start warnen sollte: *Weitere Informationen* → *Trotzdem ausführen*.
-Neue Versionen erscheinen immer dort, sobald `scripts\bundle.ps1` neu gebaut
-und ein Release hochgeladen wurde.
+## Auf GitHub bauen
+
+Unter [Actions → Windows Build](https://github.com/gclicx/doodle-box/actions/workflows/windows-build.yml)
+startet **Run workflow** einen Build für den gewählten Branch. GitHub baut
+und testet außerdem bei Pushes auf `main` und bei Pull Requests. Nach
+einem erfolgreichen Lauf liegt das Windows-Paket unter **Artifacts** als
+`DoodleBox-Windows-x64` bereit. Entpacke die enthaltene ZIP und starte
+`Doodle Box.exe`.
 
 ## Bauen & Starten
 

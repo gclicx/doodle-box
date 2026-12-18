@@ -1,0 +1,39 @@
+name: Windows Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Rust Stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup override set stable
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Windows-Paket bauen
+        run: ./scripts/bundle.ps1
+
+      - name: ZIP packen
+        run: Compress-Archive -LiteralPath 'Doodle Box' -DestinationPath 'DoodleBox-Windows-x64.zip'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DoodleBox-Windows-x64
+          path: DoodleBox-Windows-x64.zip
+          if-no-files-found: error

@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "doodle-balloon"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "doodle-core",
  "macroquad",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "doodle-breakout"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "doodle-core",
  "macroquad",
@@ -837,7 +837,7 @@ dependencies = [
 
 [[package]]
 name = "doodle-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "doodle-meta",
  "epaint_default_fonts",
@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "doodle-echo"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "doodle-core",
  "macroquad",
@@ -854,7 +854,7 @@ dependencies = [
 
 [[package]]
 name = "doodle-flappy"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "doodle-core",
  "macroquad",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "doodle-jumper"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "doodle-core",
  "macroquad",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "doodle-launcher"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "doodle-meta",
  "eframe",
@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "doodle-meta"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ctor",
  "serde",
@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "doodle-orbit"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "doodle-core",
  "macroquad",
@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "doodle-pong"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "doodle-core",
  "macroquad",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "doodle-salvage"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "doodle-core",
  "macroquad",
@@ -912,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "doodle-snake"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "doodle-core",
  "macroquad",
