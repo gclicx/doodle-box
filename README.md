@@ -52,6 +52,9 @@ cd doodle-box
 ./doodle-launcher
 ```
 
+Falls unter Ubuntu 22.04 die X11-Tastaturbibliothek fehlt, installiere sie
+mit `sudo apt install libxkbcommon-x11-0`.
+
 ## Auf GitHub bauen
 
 Unter [Windows Build](https://github.com/gclicx/doodle-box/actions/workflows/windows-build.yml)
