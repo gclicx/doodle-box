@@ -42,14 +42,24 @@ Fertige Windows-Builds gibt es unter
 (Windows 10/11, 64-Bit): ZIP entpacken, `Doodle Box.exe` doppelklicken,
 Spiel anklicken – fertig. Die Exe ist nicht signiert; falls SmartScreen beim
 ersten Start warnen sollte: *Weitere Informationen* → *Trotzdem ausführen*.
+Unter Linux (x86-64, gebaut auf Ubuntu 22.04) das Archiv
+`DoodleBox-Linux-x64.tar.gz` entpacken und den Launcher in einer
+grafischen Sitzung starten.
+
+```sh
+tar -xzf DoodleBox-Linux-x64.tar.gz
+cd doodle-box
+./doodle-launcher
+```
+
 ## Auf GitHub bauen
 
-Unter [Actions → Windows Build](https://github.com/gclicx/doodle-box/actions/workflows/windows-build.yml)
-startet **Run workflow** einen Build für den gewählten Branch. GitHub baut
-und testet außerdem bei Pushes auf `main` und bei Pull Requests. Nach
-einem erfolgreichen Lauf liegt das Windows-Paket unter **Artifacts** als
-`DoodleBox-Windows-x64` bereit. Entpacke die enthaltene ZIP und starte
-`Doodle Box.exe`.
+Unter [Windows Build](https://github.com/gclicx/doodle-box/actions/workflows/windows-build.yml)
+oder [Linux Build](https://github.com/gclicx/doodle-box/actions/workflows/linux-build.yml)
+startet **Run workflow** einen Build für den gewählten Branch. Beide
+Workflows laufen auch bei Pushes auf `main` und bei Pull Requests.
+Nach einem erfolgreichen Lauf findest du das Paket unter **Artifacts**
+als `DoodleBox-Windows-x64` bzw. `DoodleBox-Linux-x64`.
 
 ## Bauen & Starten
 
